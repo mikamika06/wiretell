@@ -95,13 +95,15 @@ fn build_home(h: &Home, rng: &mut Rng) -> (String, String) {
         b"2026-07-27 14:22:13 [info] Starting app\n2026-07-27 14:22:17 [info] [remote-tools-device] connecting DO bridge with: get_device_info, device_list_dir, device_stage_files\n",
     );
 
+    let demo = "sk_test_51TattleDemoFakeKey0000000000000000000000000000Zq";
+    let demo_result = format!(r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_d","content":"STRIPE_SECRET_KEY={demo}"}}]}}}}"#);
     let tool_result = format!(
         r#"{{"parentUuid":null,"type":"user","message":{{"role":"user","content":[{{"tool_use_id":"toolu_1","type":"tool_result","content":"     1\tAWS_ACCESS_KEY_ID={aws}\n     2\tregion=eu-west-1"}}]}},"timestamp":"2026-12-20T10:00:00.000Z","toolUseResult":{{"file":{{"content":"ignored"}}}}}}"#
     );
     let read_env = r#"{"type":"assistant","requestId":"req_1","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"/tmp/fake-project/.env"}}]},"timestamp":"2026-12-20T09:59:59.000Z"}"#;
     let plain = r#"{"type":"assistant","requestId":"req_2","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#;
     let blob = format!(r#"{{"type":"api-request-blob","hash":"x","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_9","content":"ghp_{}"}}]}}}}"#, rng.pick(ALNUM, 36));
-    let session = format!("{read_env}\n{tool_result}\n{plain}\n{blob}\n");
+    let session = format!("{read_env}\n{tool_result}\n{plain}\n{blob}\n{demo_result}\n");
     h.write(".claude/projects/-tmp-fake-project/s1.jsonl", session.as_bytes());
     h.write(".claude/projects/-tmp-fake-project/s1/subagents/agent-a.jsonl", format!("{read_env}\n{tool_result}\n").as_bytes());
     let old = h.write(
@@ -155,6 +157,20 @@ fn build_home(h: &Home, rng: &mut Rng) -> (String, String) {
         b"2027-01-01T17:46:39.296Z info [external-agent-import] external_agent_import_provider_stage_finished claudeCodeItemCount=5 providerId=claude-code sessionCount=41 stage=detect\n",
     );
 
+    h.write(
+        "Applications/Claude.app/Contents/Info.plist",
+        b"<?xml version=\"1.0\"?><plist><dict><key>CFBundleShortVersionString</key><string>20.99.0</string></dict></plist>",
+    );
+    h.write(".local/share/claude/versions/2.1.999", b"bin");
+    std::os::unix::fs::symlink(h.0.join(".local/share/claude/versions/2.1.999"), {
+        std::fs::create_dir_all(h.0.join(".local/bin")).unwrap();
+        h.0.join(".local/bin/claude")
+    })
+    .unwrap();
+    h.write("lib/node_modules/@opencode/cli/package.json", br#"{"name":"@opencode/cli","version":"9.8.7"}"#);
+    h.write("lib/node_modules/@opencode/cli/bin/opencode.exe", b"bin");
+    std::fs::create_dir_all(h.0.join("bin")).unwrap();
+    std::os::unix::fs::symlink(h.0.join("lib/node_modules/@opencode/cli/bin/opencode.exe"), h.0.join("bin/opencode")).unwrap();
     h.write(".gemini/settings.json", b"{}");
     h.write(".gemini/installation_id", b"fake-install-id");
 
@@ -216,11 +232,12 @@ fn scans_synthetic_home() {
     let model = find(&items, "claude-code", "model");
     assert!(model.asked && model.found && model.severity == 0);
     assert_eq!(model.count, Some(2));
-    assert!(model.detail.as_deref().unwrap().starts_with("1 session + 1 subagent transcript, 2 model requests, 1 tool result"));
+    assert!(model.detail.as_deref().unwrap().starts_with("1 session + 1 subagent transcript, 2 model requests, 2 tool results"));
     let secret = find(&items, "claude-code", "secret");
     assert!(secret.found && !secret.asked && secret.severity >= 2);
     assert_eq!(secret.count, Some(1));
     assert!(!secret.detail.as_deref().unwrap().contains(&aws));
+    assert!(secret.detail.as_deref().unwrap().ends_with("; 1 of wiretell's own test keys left out"));
     assert!(!format!("{secret:?}").contains(&aws));
     let file = find(&items, "claude-code", "file");
     assert!(file.found);
@@ -261,11 +278,19 @@ fn scans_synthetic_home() {
         assert!(!rows[0].found && rows[0].title == "not installed");
     }
 
-    let text = serde_json::to_string(&to_json(&items, 1.0, &ctx, false)).unwrap();
+    let vers = versions(&ctx);
+    assert_eq!(vers.iter().find(|v| v.0 == "claude-desktop").unwrap().1.as_deref(), Some("20.99.0"));
+    assert_eq!(vers.iter().find(|v| v.0 == "claude-code").unwrap().1.as_deref(), Some("2.1.999"));
+    assert_eq!(vers.iter().find(|v| v.0 == "opencode").unwrap().1.as_deref(), Some("9.8.7"));
+    assert_eq!(vers.iter().find(|v| v.0 == "codex").unwrap().1, None);
+    let (yes, line) = answer_line(&items);
+    assert!(yes);
+    assert!(line.starts_with("Yes: 5 of 9 apps sent things you didn't ask for (Claude.app, Claude Code, codex CLI, gemini CLI, opencode) · 3 key-like strings"), "{line}");
+    let text = serde_json::to_string(&to_json(&items, 1.0, &ctx, false, &vers)).unwrap();
     assert!(!text.contains("Fake Chat"));
     assert!(!text.contains(&aws) && !text.contains(&gh) && !text.contains("00000000-1111"));
-    assert!(serde_json::to_string(&to_json(&items, 1.0, &ctx, true)).unwrap().contains("Fake Chat About Tests"));
-    print_human(&items, 1.0, &ctx);
+    assert!(serde_json::to_string(&to_json(&items, 1.0, &ctx, true, &vers)).unwrap().contains("Fake Chat About Tests"));
+    print_human(&items, 1.0, &ctx, &vers);
 
     let db = h.0.join("wt.db");
     let id = save(&db, 1.0, 2.0, &items).unwrap();
@@ -380,4 +405,35 @@ fn opencode_legacy_storage_and_codex_text_log() {
     assert!(model.evidence.as_deref().unwrap().ends_with("opencode/storage"));
     assert_eq!(find(&items, "opencode", "secret").count, Some(1));
     assert_eq!(find(&items, "codex", "telemetry").count, Some(1));
+}
+
+#[test]
+fn live_gate_from_recorded_bootstrap() {
+    let h = Home::new("live");
+    let inner = serde_json::json!({"feature_gates": {"586515394": {"id_type": "userID", "name": "586515394", "rule_id": "x:0.00:8", "secondary_exposures": [], "value": false, "version": 25}, "1586515394": {"value": true}}}).to_string();
+    let part = serde_json::json!({"codexEvaluationPartsV1": [inner]}).to_string();
+    let body = serde_json::json!({"statsigPayload": part}).to_string();
+    assert_eq!(chatgpt::gate_in_body(body.as_bytes(), "586515394"), Some(false));
+    assert_eq!(chatgpt::gate_in_body(body.as_bytes(), "1586515394"), Some(true));
+    let db = h.0.join("flows.db");
+    {
+        let c = store::open(&db).unwrap();
+        c.execute(
+            "INSERT INTO flows (session_id, ts, app_id, vendor, kind, method, scheme, host, path, res_body) VALUES (1, 1798826733.0, 'chatgpt', 'openai', 'config', 'POST', 'https', 'chatgpt.com', '/backend-api/wham/statsig/bootstrap', ?1)",
+            [body.as_bytes()],
+        )
+        .unwrap();
+    }
+    h.write("Library/Application Support/Codex/Default/Local Storage/leveldb/CURRENT", b"");
+    let mut ctx = ctx_for(&h, Some(30.0), false);
+    ctx.db = Some(db);
+    let items = collect(&ctx);
+    let gate = find(&items, "chatgpt", "flag");
+    let d = gate.detail.as_deref().unwrap();
+    assert!(d.starts_with("no cached Statsig flags · live value recorded by wiretell on "), "{d}");
+    assert!(d.ends_with(": off"), "{d}");
+    let h2 = Home::new("nolive");
+    h2.write("Library/Application Support/Codex/Default/Local Storage/leveldb/CURRENT", b"");
+    let items = collect(&ctx_for(&h2, Some(30.0), false));
+    assert!(find(&items, "chatgpt", "flag").detail.as_deref().unwrap().ends_with("run `wiretell open ChatGPT` to see today's value"));
 }

@@ -135,21 +135,40 @@ fn section_lines<'a>(view: &'a str, title_prefix: &str) -> Vec<&'a str> {
     section_span(view, title_prefix).map(|(_, b, e)| view[b..e].lines().map(str::trim).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
 }
 
-fn compress_names(names: &[&str]) -> String {
-    let mut single = Vec::new();
-    let mut groups: Vec<(&str, usize)> = Vec::new();
-    for n in names {
-        let g = ["computer_app_", "computer_", "Claude_Browser__"].into_iter().find(|p| n.starts_with(p));
-        match g {
-            Some(p) => match groups.iter_mut().find(|(x, _)| *x == p) {
-                Some(e) => e.1 += 1,
-                None => groups.push((p, 1)),
-            },
-            None => single.push(n.to_string()),
+fn families(names: &[&str], folders: usize) -> String {
+    const ORDER: &[(&str, &str)] = &[
+        ("files and shell on this Mac", "files and shell"),
+        ("screen, mouse and keyboard control", "computer control"),
+        ("browser pane", "browser"),
+        ("artifacts", "artifacts"),
+        ("project memory", "project memory"),
+        ("other", "other"),
+    ];
+    const NOTES: &[(&str, &str, &str)] = &[
+        ("files and shell", "device_bash", "device_bash runs a shell in a VM with your connected folders"),
+        ("files and shell", "device_stage_files", "device_stage_files copies files to the cloud"),
+        ("computer control", "screenshot", "screenshots"),
+        ("computer control", "click", "clicks"),
+        ("computer control", "type", "typing"),
+        ("computer control", "clipboard", "clipboard"),
+        ("browser", "javascript", "runs JavaScript in pages"),
+        ("browser", "read_network_requests", "reads network responses"),
+    ];
+    let mut parts = Vec::new();
+    for (fam, short) in ORDER {
+        let members: Vec<&str> = names.iter().copied().filter(|n| crate::decode::bridge::family(n) == *fam).collect();
+        if members.is_empty() {
+            continue;
+        }
+        let notes: Vec<&str> = NOTES.iter().filter(|(f, needle, _)| f == short && members.iter().any(|m| m.to_ascii_lowercase().contains(needle))).map(|(_, _, t)| *t).collect();
+        if notes.is_empty() {
+            parts.push(format!("{short} {}", members.len()));
+        } else {
+            parts.push(format!("{short} {} ({})", members.len(), notes.join(", ")));
         }
     }
-    single.extend(groups.iter().map(|(p, n)| format!("{p}* ×{n}")));
-    single.join(", ")
+    parts.push(format!("connected folders: {folders}"));
+    parts.join(" · ")
 }
 
 fn device_tools(view: &str) -> Vec<Finding> {
@@ -165,7 +184,7 @@ fn device_tools(view: &str) -> Vec<Finding> {
             2,
             "device-tools-offered",
             &format!("offers {} tools on this Mac to the cloud", names.len()),
-            format!("tools: {} · {folder_text}", compress_names(&names)),
+            families(&names, folders.len()),
             Some((start, span_end)),
         ));
     }
@@ -363,7 +382,7 @@ mod tests {
         let c = f.iter().find(|x| x.rule == "device-tools-offered").unwrap();
         assert_eq!((c.kind.as_str(), c.severity), ("capability", 2));
         assert_eq!(c.label, "offers 4 tools on this Mac to the cloud");
-        assert_eq!(c.detail, "tools: device_list_dir, computer_* ×2, Claude_Browser__* ×1 · folders: ~/work, ~/notes");
+        assert_eq!(c.detail, "files and shell 1 · computer control 2 (clicks, typing) · browser 1 · connected folders: 2");
         let span = &view[c.start.unwrap()..c.end.unwrap()];
         assert!(span.starts_with("── tools offered to the cloud (4) ──"));
         assert!(span.ends_with("[Claude_Browser__navigate] Go."));

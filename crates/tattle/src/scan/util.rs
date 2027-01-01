@@ -434,6 +434,13 @@ mod tests {
         assert!(own_test_value("sk_test_51TattleDemoFakeKey00"));
         assert!(own_test_value("AKIAIOSFODNN7EXAMPLE"));
         assert!(!own_test_value("AKIAQ7ZP3MX2KD9WLT4B"));
+        let mut sec = Secrets::default();
+        for (h, l) in [(1u64, "value of a `password` field"), (2, "value of a `password` field"), (3, "value of an `instance_api_key` field"), (4, "AWS access key ID")] {
+            sec.hits.insert(h, Hit { label: l.to_string(), severity: 2, count: 1, sources: BTreeSet::new() });
+        }
+        assert_eq!(sec.labels(), "`password` field ×2, AWS access key ID, `instance_api_key` field");
+        sec.own.insert(9);
+        assert_eq!(sec.with_own("x".to_string()), "x; 1 of wiretell's own test keys left out");
     }
 
     #[test]

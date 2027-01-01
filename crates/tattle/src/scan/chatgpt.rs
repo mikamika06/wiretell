@@ -56,7 +56,7 @@ pub fn statsig_gate(entries: &[(Vec<u8>, Vec<u8>)], gate: &str) -> Option<Gate> 
 pub fn gate_in_body(body: &[u8], gate: &str) -> Option<bool> {
     for start in memmem::find_iter(body, gate.as_bytes()) {
         let end = start + gate.len();
-        if start > 0 && body[start - 1].is_ascii_digit() || body.get(end).is_some_and(|c| c.is_ascii_digit()) {
+        if (start > 0 && body[start - 1].is_ascii_digit()) || body.get(end).is_some_and(|c| c.is_ascii_digit()) {
             continue;
         }
         let window: Vec<u8> = body[end..body.len().min(end + 4096)].iter().copied().filter(|&c| c != b'\\').collect();
@@ -81,7 +81,7 @@ pub fn live_gate(ctx: &Ctx, gate: &str) -> Option<(f64, bool)> {
     if !db.is_file() {
         return None;
     }
-    let conn = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+    let conn = crate::store::open_ro(db).ok()?;
     let mut st = conn
         .prepare("SELECT ts, res_body FROM flows WHERE path LIKE '%/wham/statsig/bootstrap%' AND res_body IS NOT NULL AND instr(CAST(res_body AS BLOB), CAST(?1 AS BLOB)) > 0 ORDER BY ts DESC LIMIT 20")
         .ok()?;

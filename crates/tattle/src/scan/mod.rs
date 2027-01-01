@@ -363,7 +363,10 @@ fn print_human(items: &[Item], secs: f64, ctx: &Ctx, vers: &[(&str, Option<Strin
     println!("wiretell scan · read-only, no network, no certificate · {secs:.1} s");
     println!();
     let (yes, line) = answer_line(items);
-    let (head, rest) = line.split_once(':').unwrap_or((&line, ""));
+    let (head, rest) = match line.split_once(':') {
+        Some((h, r)) => (h, format!(":{r}")),
+        None => (line.as_str(), String::new()),
+    };
     println!("Did your AI apps send anything you didn't ask for? {}{rest}", if yes { p.red(head) } else { p.bold(head) });
     println!("{}", p.dim(&format!("Transcripts: {} (--days N, --all). Caches and logs: everything on disk.", ctx.window_words())));
     for (id, name) in APPS {

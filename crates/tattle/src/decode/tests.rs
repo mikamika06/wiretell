@@ -558,7 +558,7 @@ fn bridge_connect_lists_offered_tools() {
     assert!(d.view.contains("device_name: test-mac\n"));
     let f = crate::rules::request("bridge.claudeusercontent.com", "/devices/org_dev/bridge", &d.view);
     let c = f.iter().find(|x| x.rule == "device-tools-offered").unwrap();
-    assert_eq!(c.detail, "tools: device_list_dir, device_request_delete_permission, computer_* ×1, Claude_Browser__* ×1 · folders: ~/work");
+    assert_eq!(c.detail, "files and shell 2 · computer control 1 (screenshots) · browser 1 (runs JavaScript in pages) · connected folders: 1");
 }
 
 #[test]

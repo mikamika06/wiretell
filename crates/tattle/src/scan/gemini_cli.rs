@@ -84,7 +84,11 @@ fn setting(ctx: &Ctx, dot: &Path) -> Item {
         return Item::new(APP, "setting", "Usage statistics").detail("off (usageStatisticsEnabled: false)").from(ctx.tilde(&p));
     }
     let logged_in = dot.join("oauth_creds.json").is_file() || dot.join("google_accounts.json").is_file();
-    let mut detail = "events carry an installation id, CPU, RAM, GPU and MCP server names".to_string();
+    let mut detail = match util::mtime(&dot.join("installation_id")) {
+        Some(t) => format!("it has run here (installation id since {}); ", util::fmt_range(Some(t), None)),
+        None => String::new(),
+    };
+    detail.push_str("events carry an installation id, CPU, RAM, GPU and MCP server names");
     if logged_in {
         detail.push_str(", and your Google email");
     }
