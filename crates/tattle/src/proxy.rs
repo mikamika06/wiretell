@@ -24,7 +24,10 @@ pub struct Tap {
     tx: Sender<Msg>,
     inflight: Arc<AtomicUsize>,
     cur: Option<(u64, Instant)>,
+    gate: Option<Gate>,
 }
+
+pub type Gate = Arc<dyn Fn(std::net::SocketAddr, &str) -> bool + Send + Sync>;
 
 fn headers_vec(h: &hudsucker::hyper::HeaderMap) -> Vec<(String, String)> {
     h.iter()
@@ -33,9 +36,21 @@ fn headers_vec(h: &hudsucker::hyper::HeaderMap) -> Vec<(String, String)> {
 }
 
 impl HttpHandler for Tap {
+    async fn should_intercept_connect(&mut self, ctx: &HttpContext, req: &Request<Body>) -> bool {
+        match &self.gate {
+            Some(g) => g(ctx.client_addr, req.uri().authority().map(|a| a.as_str()).unwrap_or("")),
+            None => true,
+        }
+    }
+
     async fn handle_request(&mut self, _ctx: &HttpContext, req: Request<Body>) -> RequestOrResponse {
         if req.method() == Method::CONNECT {
             return req.into();
+        }
+        if let Some(g) = &self.gate {
+            if req.uri().scheme_str() != Some("https") && !g(_ctx.client_addr, "") {
+                return req.into();
+            }
         }
         let (mut parts, body) = req.into_parts();
         let started = Instant::now();
@@ -298,10 +313,14 @@ impl Running {
 }
 
 pub async fn start(listener: TcpListener, tx: Sender<Msg>) -> anyhow::Result<Running> {
+    start_gated(listener, tx, None).await
+}
+
+pub async fn start_gated(listener: TcpListener, tx: Sender<Msg>, gate: Option<Gate>) -> anyhow::Result<Running> {
     let port = listener.local_addr()?.port();
     let ca = crate::ca::authority()?;
     let inflight = Arc::new(AtomicUsize::new(0));
-    let tap = Tap { tx, inflight: inflight.clone(), cur: None };
+    let tap = Tap { tx, inflight: inflight.clone(), cur: None, gate };
     let (stx, srx) = tokio::sync::oneshot::channel::<()>();
     let proxy = Proxy::builder()
         .with_listener(listener)

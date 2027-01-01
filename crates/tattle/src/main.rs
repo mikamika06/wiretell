@@ -3,11 +3,15 @@ mod capture;
 mod decode;
 mod detect;
 mod home;
+mod open;
 mod proxy;
 mod report;
 mod rules;
 mod run;
 mod store;
+mod sysproxy;
+mod trust;
+mod undo;
 mod views;
 mod writer;
 
@@ -109,6 +113,43 @@ enum Cmd {
     },
     #[command(about = "Where tattle keeps its files")]
     Where,
+    #[command(about = "Launch a GUI app (ChatGPT, ChatGPT Classic, Claude, Gemini, Cursor, or a path to an .app) through tattle")]
+    Open {
+        #[arg(help = "chatgpt | chatgpt-classic | claude | gemini | cursor | /path/to/App.app")]
+        app: String,
+        #[arg(long, help = "Project folder to match sent files against")]
+        project: Option<PathBuf>,
+        #[arg(long, help = "Quit the app first if it is already running")]
+        restart: bool,
+        #[arg(long, help = "Open the app hidden, without bringing it to the front")]
+        background: bool,
+        #[arg(long, help = "Native apps: route every host through tattle, not just the app's known hosts")]
+        all_hosts: bool,
+        #[arg(long, help = "Chromium apps: accept any certificate instead of only the tattle CA")]
+        ignore_certificate_errors: bool,
+    },
+    #[command(name = "app-proxy", hide = true)]
+    AppProxy {
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long)]
+        ready: PathBuf,
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long)]
+        app_pid: Option<i32>,
+        #[arg(long)]
+        all_hosts: bool,
+    },
+    #[command(about = "Trust the tattle CA in the login keychain (asks for your password; needed for native apps)")]
+    Trust,
+    #[command(about = "Remove the tattle CA and its trust from the login keychain")]
+    Untrust,
+    #[command(about = "Stop tattle proxies, restore proxy settings, remove trust and the CA (--purge: also the captured data)")]
+    Undo {
+        #[arg(long)]
+        purge: bool,
+    },
 }
 
 fn main() {
@@ -218,6 +259,21 @@ fn real_main(cli: Cli) -> Result<i32> {
             }
             Ok(0)
         }
+        Cmd::Open { app, project, restart, background, all_hosts, ignore_certificate_errors } => open::open(open::OpenOpts {
+            app,
+            project,
+            restart,
+            background,
+            all_hosts,
+            ignore_cert_errors: ignore_certificate_errors,
+        }),
+        Cmd::AppProxy { bundle, ready, project, app_pid, all_hosts } => {
+            open::serve(open::ServeOpts { bundle, ready, project, app_pid, all_hosts })?;
+            Ok(0)
+        }
+        Cmd::Trust => trust::trust(),
+        Cmd::Untrust => trust::untrust(),
+        Cmd::Undo { purge } => undo::undo(purge),
         Cmd::Where => {
             println!("home     {}", home::home().display());
             println!("database {}", home::db().display());

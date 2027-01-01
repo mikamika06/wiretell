@@ -298,32 +298,50 @@ pub fn flow_findings(conn: &Connection, id: i64) -> Result<Vec<FlowFinding>> {
 }
 
 pub fn highlight(view: &str, fs: &[FlowFinding], p: &Paint, reveal: bool) -> String {
-    let mut spans: Vec<(usize, usize, &FlowFinding)> = fs
+    let spans: Vec<(usize, usize, &FlowFinding)> = fs
         .iter()
         .filter_map(|f| match (f.start, f.end) {
-            (Some(s), Some(e)) if s >= 0 && e as usize <= view.len() && s < e => Some((s as usize, e as usize, f)),
+            (Some(s), Some(e)) if s >= 0 && (e as usize) <= view.len() && s < e && view.is_char_boundary(s as usize) && view.is_char_boundary(e as usize) => Some((s as usize, e as usize, f)),
             _ => None,
         })
         .collect();
-    spans.sort_by_key(|x| (x.0, std::cmp::Reverse(x.1)));
+    let mut cuts: Vec<usize> = vec![0, view.len()];
+    for (s, e, _) in &spans {
+        cuts.push(*s);
+        cuts.push(*e);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let rank = |k: &str| match k {
+        "secret" => 3,
+        "identifier" => 1,
+        _ => 2,
+    };
     let mut out = String::with_capacity(view.len() + 64);
-    let mut pos = 0usize;
-    for (s, e, f) in spans {
-        if s < pos || !view.is_char_boundary(s) || !view.is_char_boundary(e) {
+    let mut skip_until = 0usize;
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if b <= skip_until || a == b {
             continue;
         }
-        out.push_str(&view[pos..s]);
-        let seg = &view[s..e];
-        let shown = if f.kind == "secret" && !reveal { f.detail.clone().unwrap_or_else(|| "•••".into()) } else { seg.to_string() };
-        let painted = match f.kind.as_str() {
-            "secret" => p.red(&shown),
-            "identifier" => p.magenta(&shown),
-            _ => p.yellow(&shown),
-        };
-        out.push_str(&painted);
-        pos = e;
+        let a = a.max(skip_until);
+        let top = spans.iter().filter(|(s, e, _)| *s <= a && *e >= b).max_by_key(|(_, _, f)| rank(&f.kind));
+        match top {
+            Some((s, e, f)) if f.kind == "secret" => {
+                if reveal {
+                    out.push_str(&p.red(&view[a..b]));
+                } else {
+                    if a == *s || a == skip_until {
+                        out.push_str(&p.red(&tattle_detect::mask_secret(&view[*s..*e])));
+                    }
+                    skip_until = *e;
+                }
+            }
+            Some((_, _, f)) if f.kind == "identifier" => out.push_str(&p.magenta(&view[a..b])),
+            Some(_) => out.push_str(&p.yellow(&view[a..b])),
+            None => out.push_str(&view[a..b]),
+        }
     }
-    out.push_str(&view[pos..]);
     out
 }
 
