@@ -202,10 +202,15 @@ fn urls_with_passwords() {
     assert!(f[0].detail.ends_with("@db.internal:5432"));
     assert!(!f[0].detail.contains(&pass));
 
-    let text = format!("git clone https://deploy:{pass}@git.example.net/team/repo.git\n");
+    let text = format!("git clone https://deploy:{pass}@git.internal/team/repo.git\n");
     let f = scan_secrets(&text);
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].rule, "url-password");
+    for host in ["git.example.net", "proxy.example.com:8080", "db.internal.example", "ci.test"] {
+        let text = format!("https://deploy:{pass}@{host}/x and sftp://bob:{pass}@{host}/home");
+        assert!(scan_secrets(&text).is_empty(), "{host}");
+    }
+    assert!(scan_secrets("export HTTPS_PROXY='http://user:p%40ssw0rd@proxy.corp.lan:8080'").is_empty());
 
     let text = format!("mongodb+srv://ops:{pass}@cluster0.abcde.mongodb.net/?retryWrites=true");
     assert_eq!(scan_secrets(&text)[0].rule, "connection-string-password");
@@ -363,8 +368,66 @@ fn zero_runs_still_fire() {
 
 #[test]
 fn url_password_detail_is_fully_masked() {
-    let text = "postgres://billing:hunter2pass@db.internal.example:5432/billing";
+    let text = "postgres://billing:hunter2pass@db.internal.lan:5432/billing";
     let f = scan_secrets(text);
     assert_eq!(f.len(), 1);
-    assert_eq!(f[0].detail, "postgres://billing:\u{2022}\u{2022}\u{2022}@db.internal.example:5432");
+    assert_eq!(f[0].detail, "postgres://billing:\u{2022}\u{2022}\u{2022}@db.internal.lan:5432");
+}
+
+fn jwt_with(r: &mut Rng, payload: &str) -> String {
+    format!("{}.{}.{}", b64url(br#"{"alg":"HS256","typ":"JWT"}"#), b64url(payload.as_bytes()), r.pick(URL64, 43))
+}
+
+#[test]
+fn links_tracking_and_public_keys_are_quiet() {
+    let mut r = Rng::new(71);
+    let link = jwt_with(&mut r, r#"{"url":"https://cdn.internal/a.png","scope":"read","iat":1767225600,"exp":1767229200}"#);
+    let ad = jwt_with(&mut r, r#"{"exp":1767229200,"payload":"abc"}"#);
+    let none = format!("{}.{}.{}", b64url(br#"{"alg":"none"}"#), b64url(br#"{"sub":"42"}"#), r.pick(URL64, 20));
+    let anon = jwt_with(&mut r, r#"{"iss":"supabase","ref":"abcdefgh","role":"anon"}"#);
+    let gkey = format!("AIza{}", r.pick(ALNUM, 35));
+    let akia = format!("AKIA{}", r.pick(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 16));
+    let tok = r.pick(ALNUM, 64);
+    let quiet = [
+        format!("GET https://cdn.internal/i.png?token={link}"),
+        format!("https://shop.internal/#primacyToken={ad}"),
+        format!("Authorization: Bearer {none}"),
+        format!("const SUPA = \"{anon}\";"),
+        format!("GET 200 https://api.internal/list?aid=1&msToken={tok}"),
+        format!("https://p16.cdn.internal/obj~tplv-noop.image?dr=18692&refresh_token={tok}"),
+        format!("https://meet.internal/j/123?pwd={tok}"),
+        format!("https://out.links.internal/?app_name=web&token={tok}"),
+        format!("    advToken = {tok}"),
+        format!("x-vercel-challenge-token: {tok}"),
+        format!("publicKeyToken=\"{}\"", r.pick(HEX, 16)),
+        format!("{{\"applicationServerKey\":\"{tok}\"}}"),
+        format!("rudder: {{\"writeKey\":\"{tok}\"}}"),
+        format!("    Retry Token: {tok}"),
+        format!("POST xhr https://translate.googleapis.com/t?client=chrome&key={gkey}"),
+        format!("55.3 POST optimizationguide-pa.googleapis.com /v1:GetModels?key={gkey} 1126 400"),
+        "- login:password:email:email_password:2FA_key:backup".to_string(),
+        format!("\"mapApi\":{{\"google\":{{\"apiKey\":\"{gkey}\"}}}}"),
+        format!("https://bucket.s3.amazonaws.com/o?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={akia}%2F20261221%2Fus-east-1%2Fs3%2Faws4_request"),
+        "    private var token: NSObjectProtocol?".to_string(),
+        "format: login:pass:mail:mail_pass:cookie:uagent".to_string(),
+        format!("pkcs11:model=ST-338;manufacturer=ACME;token={}", r.pick(ALNUM, 26)),
+    ];
+    for q in &quiet {
+        assert!(scan_secrets(q).is_empty(), "{q}: {:?}", scan_secrets(q));
+    }
+    let user = jwt_with(&mut r, r#"{"sub":"u-42","roles":["admin"],"exp":1767229200}"#);
+    let loud = [
+        (format!("authorization: Bearer {user}"), "jwt"),
+        (format!("https://api.internal/v1/me?access_token={tok}"), "generic-token"),
+        (format!("GEMINI_API_KEY={gkey}"), "google-api-key"),
+        (format!("https://generativelanguage.googleapis.com/v1beta/models?key={gkey}"), "google-api-key"),
+        (format!("POST generativelanguage.googleapis.com /v1beta/models?key={gkey}"), "google-api-key"),
+        (format!("aws_access_key_id = {akia}"), "aws-access-key-id"),
+        (format!("\"refresh_token\": \"{tok}\""), "generic-token"),
+    ];
+    for (l, rule) in &loud {
+        let f = scan_secrets(l);
+        assert_eq!(f.len(), 1, "{l}: {f:?}");
+        assert_eq!(f[0].rule, *rule, "{l}");
+    }
 }

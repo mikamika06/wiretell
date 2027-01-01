@@ -98,6 +98,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.execute_batch(SCHEMA)?;
     add_column(&conn, "sessions", "optout", "TEXT")?;
+    add_column(&conn, "scan_items", "tone", "TEXT")?;
     Ok(conn)
 }
 

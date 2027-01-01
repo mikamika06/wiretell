@@ -111,6 +111,8 @@ fn gate_row(ctx: &Ctx, dir: &Path, title: &str, entries: &[(Vec<u8>, Vec<u8>)]) 
             let rule = rule.map(|r| format!(", rule \"{r}\"")).unwrap_or_default();
             Item::new(APP, "flag", format!("Code-diff upload switch was on in the app's cached flags (Statsig gate {DIFF_GATE})"))
                 .found(2)
+                .can("diff upload switch cached on")
+                .behind("diff")
                 .seen(received, received)
                 .detail(format!("{when}{rule}; while on, turn diffs of your repos can go out as analytics events (issue #71902)"))
                 .to("OpenAI (chatgpt.com/backend-api/wham/analytics-events)")

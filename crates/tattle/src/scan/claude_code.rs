@@ -370,6 +370,8 @@ fn setting(ctx: &Ctx) -> Item {
         Some((k, p)) => Item::new(APP, "setting", "Analytics").detail(format!("off ({k} in {})", ctx.tilde(&p))).from(ctx.tilde(&p)),
         None => Item::new(APP, "setting", "Analytics: on (default)")
             .found(1)
+            .can("analytics on by default")
+            .behind("telemetry")
             .detail("usage events go to Anthropic; DISABLE_TELEMETRY=1 in the env block of ~/.claude/settings.json turns them off")
             .to("Anthropic (api.anthropic.com/api/event_logging)")
             .from(util::evidence(ctx, &checked, 2)),

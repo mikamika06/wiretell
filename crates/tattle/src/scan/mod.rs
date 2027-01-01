@@ -37,7 +37,7 @@ pub const APPS: &[(&str, &str)] = &[
     ("cursor", "Cursor"),
 ];
 
-pub const NO_PROOF_KINDS: &[&str] = &["setting", "flag", "info"];
+pub const AMBER_KINDS: &[&str] = &["access", "setting", "flag"];
 
 #[derive(Clone, Debug, Default)]
 pub struct Item {
@@ -55,6 +55,9 @@ pub struct Item {
     pub found: bool,
     pub evidence: Option<String>,
     pub titles: Vec<String>,
+    pub tone_override: Option<&'static str>,
+    pub can_do: Option<String>,
+    pub behind: Option<&'static str>,
 }
 
 impl Item {
@@ -94,11 +97,32 @@ impl Item {
         self.evidence = (!e.is_empty()).then_some(e);
         self
     }
-    pub fn is_red(&self) -> bool {
-        self.found && self.severity > 0 && self.kind != "info" && (!self.asked || self.kind == "secret")
+    pub fn amber(mut self) -> Item {
+        self.tone_override = Some("amber");
+        self
+    }
+    pub fn behind(mut self, kind: &'static str) -> Item {
+        self.behind = Some(kind);
+        self
+    }
+    pub fn can(mut self, what: impl Into<String>) -> Item {
+        self.can_do = Some(what.into());
+        self
+    }
+    pub fn tone(&self) -> &'static str {
+        if !self.found {
+            return "clean";
+        }
+        if self.kind == "info" || self.severity == 0 || (self.asked && self.kind != "secret") {
+            return "grey";
+        }
+        if let Some(t) = self.tone_override {
+            return t;
+        }
+        if AMBER_KINDS.contains(&self.kind) { "amber" } else { "red" }
     }
     pub fn counts(&self) -> bool {
-        self.is_red() && !NO_PROOF_KINDS.contains(&self.kind)
+        self.tone() == "red"
     }
 }
 
@@ -191,6 +215,15 @@ pub fn collect(ctx: &Ctx) -> Vec<Item> {
             it.app = a.1;
         }
     }
+    let red: std::collections::HashSet<(&str, &str)> = items.iter().filter(|i| i.tone() == "red").map(|i| (i.app_id, i.kind)).collect();
+    for it in items.iter_mut() {
+        if let Some(k) = it.behind
+            && it.tone() == "amber"
+            && red.contains(&(it.app_id, k))
+        {
+            it.tone_override = Some("grey");
+        }
+    }
     items
 }
 
@@ -204,6 +237,28 @@ fn short_name(app: &str) -> &str {
 
 pub fn apps_sent(items: &[Item]) -> Vec<&'static str> {
     APPS.iter().filter(|(id, _)| items.iter().any(|i| i.app_id == *id && i.counts())).map(|(_, name)| *name).collect()
+}
+
+pub fn apps_can_do(items: &[Item]) -> Vec<(&'static str, String)> {
+    APPS.iter()
+        .filter_map(|(id, name)| {
+            let what: Vec<String> = items
+                .iter()
+                .filter(|i| i.app_id == *id && i.tone() == "amber")
+                .map(|i| i.can_do.clone().unwrap_or_else(|| i.title.to_lowercase()))
+                .collect();
+            (!what.is_empty()).then(|| (*name, what.join(" · ")))
+        })
+        .collect()
+}
+
+pub fn can_do_line(items: &[Item]) -> Option<String> {
+    let can = apps_can_do(items);
+    if can.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = can.iter().map(|(app, what)| format!("{} ({what})", short_name(app))).collect();
+    Some(format!("{} can do more than you asked: {}", util::plural(can.len() as u64, "app", "apps"), list.join(", ")))
 }
 
 pub fn key_like(items: &[Item]) -> u64 {
@@ -310,7 +365,7 @@ pub fn save(db: &Path, started_at: f64, ended_at: f64, items: &[Item]) -> Result
     let id = tx.last_insert_rowid();
     {
         let mut st = tx.prepare(
-            "INSERT INTO scan_items (scan_id, app_id, app, asked, kind, title, detail, count, first_seen, last_seen, receiver, severity, found, evidence) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            "INSERT INTO scan_items (scan_id, app_id, app, asked, kind, title, detail, count, first_seen, last_seen, receiver, severity, found, evidence, tone) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         )?;
         for i in items {
             st.execute(params![
@@ -327,7 +382,8 @@ pub fn save(db: &Path, started_at: f64, ended_at: f64, items: &[Item]) -> Result
                 i.receiver,
                 i.severity as i64,
                 i.found as i64,
-                i.evidence
+                i.evidence,
+                i.tone()
             ])?;
         }
     }
@@ -342,7 +398,7 @@ fn to_json(items: &[Item], secs: f64, ctx: &Ctx, show_titles: bool, vers: &[(&st
             let mut v = json!({
                 "app_id": i.app_id, "app": i.app, "asked": i.asked, "kind": i.kind, "title": i.title,
                 "detail": i.detail, "count": i.count, "first_seen": i.first_seen, "last_seen": i.last_seen,
-                "receiver": i.receiver, "severity": i.severity, "found": i.found, "evidence": i.evidence,
+                "receiver": i.receiver, "severity": i.severity, "found": i.found, "evidence": i.evidence, "tone": i.tone(),
             });
             if show_titles && !i.titles.is_empty() {
                 v["titles"] = json!(i.titles);
@@ -357,6 +413,8 @@ fn to_json(items: &[Item], secs: f64, ctx: &Ctx, show_titles: bool, vers: &[(&st
         "sent_unasked": answer(items),
         "answer": answer_line(items).1,
         "apps_sent_unasked": apps_sent(items),
+        "can_do": can_do_line(items),
+        "apps_can_do": apps_can_do(items).iter().map(|(app, what)| json!({"app": app, "what": what})).collect::<Vec<_>>(),
         "key_like_strings": key_like(items),
         "versions": vers.iter().filter_map(|(id, v)| v.as_ref().map(|v| (id.to_string(), json!(v)))).collect::<serde_json::Map<String, Value>>(),
         "items": rows,
@@ -373,6 +431,11 @@ fn print_human(items: &[Item], secs: f64, ctx: &Ctx, vers: &[(&str, Option<Strin
         None => (line.as_str(), String::new()),
     };
     println!("Did your AI apps send anything you didn't ask for? {}{rest}", if yes { p.red(head) } else { p.bold(head) });
+    let amber_on = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let amber = |s: &str| if amber_on { format!("\x1b[38;5;172m{s}\x1b[0m") } else { s.to_string() };
+    if let Some(l) = can_do_line(items) {
+        println!("{}", amber(&l));
+    }
     println!("{}", p.dim(&format!("Transcripts: {} (--days N, --all). Caches and logs: everything on disk.", ctx.window_words())));
     for (id, name) in APPS {
         let mine: Vec<&Item> = items.iter().filter(|i| i.app_id == *id).collect();
@@ -386,9 +449,14 @@ fn print_human(items: &[Item], secs: f64, ctx: &Ctx, vers: &[(&str, Option<Strin
             None => println!("{}", p.bold(name)),
         }
         let mut found: Vec<&&Item> = mine.iter().filter(|i| i.found).collect();
-        found.sort_by_key(|i| (!i.counts(), !i.is_red(), std::cmp::Reverse(i.severity)));
+        let rank = |t: &str| match t {
+            "red" => 0,
+            "amber" => 1,
+            _ => 2,
+        };
+        found.sort_by_key(|i| (rank(i.tone()), std::cmp::Reverse(i.severity)));
         for i in found {
-            let red = i.is_red();
+            let tone = i.tone();
             let mut head = i.title.clone();
             let mut tail = Vec::new();
             if let Some(c) = i.count
@@ -411,8 +479,13 @@ fn print_human(items: &[Item], secs: f64, ctx: &Ctx, vers: &[(&str, Option<Strin
                 second.push(format!("to {r}"));
             }
             let second = second.join(" · ");
-            if red {
+            if tone == "red" {
                 println!("  {}", p.red(&format!("● {head}")));
+                if !second.is_empty() {
+                    println!("    {second}");
+                }
+            } else if tone == "amber" {
+                println!("  {}", amber(&format!("◐ {head}")));
                 if !second.is_empty() {
                     println!("    {second}");
                 }

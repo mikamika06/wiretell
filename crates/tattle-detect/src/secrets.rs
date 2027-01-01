@@ -253,7 +253,151 @@ pub fn scan_secrets(text: &str) -> Vec<Finding> {
     }
     scan_pem(text, &mut cands);
     scan_assignments(text, &mut cands);
+    cands.retain(|c| !public_value(text, c.start, &c.value));
     resolve(cands)
+}
+
+const IDENTITY_CLAIMS: &[&str] = &[
+    "sub", "email", "user_id", "userId", "uid", "user", "username", "preferred_username", "role", "roles", "scope",
+    "scp", "client_id", "clientId", "azp", "account_id", "accountId", "oid", "tid", "appid", "sid", "session_id",
+    "sessionId", "api_key", "apiKey", "key_id", "tenant_id", "org_id", "organization_id", "project_id", "team_id",
+];
+
+const LINK_CLAIMS: &[&str] = &["url", "path", "file", "page", "continue"];
+
+fn public_value(text: &str, start: usize, v: &str) -> bool {
+    let b = text.as_bytes();
+    let pre = b[start.saturating_sub(160)..start].to_ascii_lowercase();
+    if v.len() == 20 && (v.starts_with("AKIA") || v.starts_with("ASIA")) && pre.ends_with(b"credential=") {
+        return true;
+    }
+    if v.starts_with("AIza") && google_public(b, start, &pre) {
+        return true;
+    }
+    v.starts_with("eyJ") && jwt_public(v)
+}
+
+fn google_public(b: &[u8], start: usize, pre: &[u8]) -> bool {
+    if let Some((at, url)) = url_before(b, start) {
+        let host = if url.starts_with(b"/") {
+            let head = &b[..at.saturating_sub(1)];
+            let hs = head.iter().rposition(|c| c.is_ascii_whitespace()).map(|i| i + 1).unwrap_or(0);
+            String::from_utf8_lossy(&head[hs..]).to_ascii_lowercase()
+        } else {
+            url_host(url).to_ascii_lowercase()
+        };
+        return !(host == "generativelanguage.googleapis.com" || host.ends_with("aiplatform.googleapis.com"));
+    }
+    [&b"mapapi"[..], b"maps", b"firebase"].iter().any(|w| memchr::memmem::find(pre, w).is_some())
+}
+
+fn url_before(b: &[u8], at: usize) -> Option<(usize, &[u8])> {
+    if at == 0 || !matches!(b[at - 1], b'=') {
+        return None;
+    }
+    let mut i = at - 1;
+    while i > 0 && is_name_byte(b[i - 1]) {
+        i -= 1;
+    }
+    if i == 0 || !matches!(b[i - 1], b'?' | b'&' | b'#' | b';') {
+        return None;
+    }
+    let mut j = i - 1;
+    let lim = j.saturating_sub(4096);
+    while j > lim && !matches!(b[j - 1], b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'(' | b')' | b'<' | b'>' | b'`' | b'[' | b']') {
+        j -= 1;
+    }
+    let chunk = &b[j..i - 1];
+    let has_scheme = memchr::memmem::find(chunk, b"://").is_some() || memchr::memmem::find(chunk, b":\\/\\/").is_some();
+    (has_scheme || chunk.starts_with(b"pkcs11:") || chunk.starts_with(b"/")).then_some((j, chunk))
+}
+
+fn url_host(url: &[u8]) -> &str {
+    let s = std::str::from_utf8(url).unwrap_or("");
+    let rest = s.split_once("://").or_else(|| s.split_once(":\\/\\/")).map(|x| x.1).unwrap_or(s);
+    rest.split(['/', '?', ':', '\\', '#']).next().unwrap_or("")
+}
+
+fn media_url(url: &[u8]) -> bool {
+    let s = String::from_utf8_lossy(url).to_ascii_lowercase();
+    let path = s.split(['?', '#']).next().unwrap_or("");
+    const EXT: &[&str] = &[
+        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".heic", ".image", ".awebp", ".svg", ".ico", ".mp4",
+        ".m3u8", ".webm", ".mov", ".mp3", ".m4a", ".ts", ".mpd",
+    ];
+    EXT.iter().any(|e| path.ends_with(e))
+}
+
+fn json_top_keys(b: &[u8]) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut depth = 0i32;
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            b'"' => {
+                let st = i + 1;
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    if b[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                let en = i.min(b.len());
+                let mut k = i + 1;
+                while k < b.len() && b[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if depth == 1 && k < b.len() && b[k] == b':' {
+                    keys.push(String::from_utf8_lossy(&b[st..en]).into_owned());
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    keys
+}
+
+fn jwt_public(v: &str) -> bool {
+    let mut parts = v.split('.');
+    let (Some(h), Some(p)) = (parts.next(), parts.next()) else { return false };
+    let (Some(hb), Some(pb)) = (b64_decode(h, true), b64_decode(p, true)) else { return false };
+    if hb.first() != Some(&b'{') || pb.first() != Some(&b'{') {
+        return false;
+    }
+    let hs: String = String::from_utf8_lossy(&hb).chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    if hs.contains("\"alg\":\"none\"") {
+        return true;
+    }
+    let ps: String = String::from_utf8_lossy(&pb).chars().filter(|c| !c.is_whitespace()).collect();
+    if ps.contains("\"role\":\"anon\"") {
+        return true;
+    }
+    let keys = json_top_keys(&pb);
+    if keys.iter().any(|k| LINK_CLAIMS.contains(&k.as_str())) {
+        return true;
+    }
+    !keys.iter().any(|k| IDENTITY_CLAIMS.contains(&k.as_str()))
+}
+
+const AUTH_PARAM: &[&str] = &[
+    "access", "api", "apikey", "secret", "password", "passwd", "auth", "private", "client", "bearer", "refresh",
+    "session", "accesstoken", "authtoken", "apitoken", "refreshtoken", "bearertoken", "clientsecret", "secretkey",
+    "accesskey", "privatekey",
+];
+
+fn prev_word(b: &[u8], ns: usize) -> Option<String> {
+    if ns < 2 || b[ns - 1] != b' ' {
+        return None;
+    }
+    let mut i = ns - 1;
+    while i > 0 && b[i - 1].is_ascii_alphabetic() && ns - 1 - i < 20 {
+        i -= 1;
+    }
+    (i < ns - 1).then(|| String::from_utf8_lossy(&b[i..ns - 1]).to_ascii_lowercase())
 }
 
 fn boundary_ok(b: &[u8], s: usize, e: usize, tail: Tail) -> bool {
@@ -282,7 +426,7 @@ fn scan_url_rule(text: &str, order: usize, r: &Rule, c: &Compiled, out: &mut Vec
             continue;
         }
         let (u, p, h) = (user.as_str(), pass.as_str(), host.as_str());
-        if u.len() > 128 || p.len() > 256 || h.len() > 255 {
+        if u.len() > 128 || p.len() > 256 || h.len() > 255 || example_host(h) {
             continue;
         }
         if !url_password_ok(u, p) {
@@ -303,6 +447,41 @@ fn scan_url_rule(text: &str, order: usize, r: &Rule, c: &Compiled, out: &mut Vec
     }
 }
 
+fn example_host(h: &str) -> bool {
+    let h = h.to_ascii_lowercase();
+    let h = h.rsplit_once(':').filter(|(_, p)| p.bytes().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(&h);
+    let h = h.trim_end_matches('.');
+    ["example.com", "example.org", "example.net"].iter().any(|d| h == *d || h.ends_with(&format!(".{d}")))
+        || [".example", ".test", ".invalid"].iter().any(|t| h.ends_with(t))
+        || h == "example"
+}
+
+fn unleet(p: &str) -> String {
+    let b = p.as_bytes();
+    let mut d = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+            d.push(u8::from_str_radix(&p[i + 1..i + 3], 16).unwrap_or(b'%'));
+            i += 3;
+        } else {
+            d.push(b[i]);
+            i += 1;
+        }
+    }
+    d.iter()
+        .map(|c| match c.to_ascii_lowercase() {
+            b'@' | b'4' => 'a',
+            b'0' => 'o',
+            b'1' | b'!' => 'i',
+            b'3' => 'e',
+            b'$' | b'5' => 's',
+            b'7' => 't',
+            c => c as char,
+        })
+        .collect()
+}
+
 fn url_password_ok(user: &str, pass: &str) -> bool {
     if pass.len() < 3 || is_placeholder(pass) {
         return false;
@@ -318,7 +497,8 @@ fn url_password_ok(user: &str, pass: &str) -> bool {
         return false;
     }
     const WORDS: &[&str] = &["password", "passwd", "secret", "token", "sesame", "changeme", "example", "dummy"];
-    if WORDS.iter().any(|w| lp.contains(w)) {
+    let norm = unleet(pass);
+    if WORDS.iter().any(|w| lp.contains(w) || norm.contains(w)) {
         return false;
     }
     if pass.len() < 8 && pass.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) && pass.bytes().filter(|c| c.is_ascii_digit()).count() <= 1 {
@@ -548,6 +728,14 @@ fn scan_assignments(text: &str, out: &mut Vec<Cand>) {
         let name = &text[ns..ne];
         let segs = segments(name);
         let Some(kind) = classify(&segs, name) else { continue };
+        if kind == SecretKind::Token && segs.len() == 1 && prev_word(b, ns).is_some_and(|w| TOKEN_DENY.contains(&w.as_str())) {
+            continue;
+        }
+        if let Some((_, url)) = url_before(b, ne + 1).filter(|_| b.get(ne) == Some(&b'=')) {
+            if media_url(url) || !segs.iter().any(|s| AUTH_PARAM.contains(&s.as_str())) {
+                continue;
+            }
+        }
         let value = &text[vs..ve];
         if !generic_value_ok(value, kind) {
             continue;
@@ -710,7 +898,7 @@ fn segments(name: &str) -> Vec<String> {
 const KEY_QUAL: &[&str] = &[
     "api", "secret", "access", "private", "client", "app", "master", "auth", "signing", "sign", "encryption", "encrypt",
     "crypto", "license", "licence", "account", "service", "admin", "subscription", "webhook", "consumer", "session",
-    "jwt", "hmac", "cipher", "deploy", "ssh", "gpg", "pgp", "root", "bot", "sdk", "write", "live", "prod", "production",
+    "jwt", "hmac", "cipher", "deploy", "ssh", "gpg", "pgp", "root", "bot", "sdk", "live", "prod", "production",
     "server", "integration", "developer", "dev", "personal", "user", "shared", "storage", "cookie",
 ];
 
@@ -721,6 +909,8 @@ const TOKEN_DENY: &[&str] = &[
     "unk", "sep", "cls", "mask", "special", "first", "last", "expected", "actual", "test", "mock", "fake", "dummy",
     "sample", "example", "type", "kind", "new", "old", "raw", "parsed", "lexer", "parser", "syntax", "ast", "lex",
     "current", "cur", "peek", "ident", "punct", "delim", "open", "close", "eof", "cancellation", "text", "word",
+    "ms", "adv", "ad", "ads", "advert", "jsc", "chain", "recaptcha", "captcha", "challenge", "help", "retry", "device",
+    "push", "sharing", "share",
 ];
 
 const PASS_QUAL: &[&str] = &[
@@ -739,6 +929,9 @@ fn classify(segs: &[String], name: &str) -> Option<SecretKind> {
         }
     }
     let last = *v.last()?;
+    if v.iter().any(|s| *s == "public" || *s == "publishable") || v.ends_with(&["application", "server", "key"]) {
+        return None;
+    }
     let prev = if v.len() >= 2 { Some(v[v.len() - 2]) } else { None };
     let is_vendor = |p: Option<&str>| p.is_some_and(|p| vendor_of(p).is_some());
     match last {
@@ -866,6 +1059,18 @@ fn generic_value_ok(v: &str, kind: SecretKind) -> bool {
     if placeholder_check(v, false) {
         return false;
     }
+    if let Some(core) = v.strip_suffix('?')
+        && core.bytes().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && core.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return false;
+    }
+    if b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-' | b':' | b'|'))
+        && b.iter().any(|c| matches!(c, b':' | b'|'))
+        && looks_like_words(v)
+    {
+        return false;
+    }
     let lower = v.to_ascii_lowercase();
     if has_control_escape(&lower) {
         return false;
@@ -915,7 +1120,7 @@ fn generic_value_ok(v: &str, kind: SecretKind) -> bool {
 }
 
 fn looks_like_words(v: &str) -> bool {
-    let parts: Vec<&str> = v.split(['_', '.', '-']).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = v.split(['_', '.', '-', ':', '|']).filter(|p| !p.is_empty()).collect();
     if parts.len() < 2 {
         return false;
     }

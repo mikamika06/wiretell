@@ -163,8 +163,9 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     let n_skills = std::fs::read_dir(&skills).map(|rd| rd.flatten().filter(|e| e.path().join("SKILL.md").is_file()).count()).unwrap_or(0) as u64;
     if sessions > 0 && n_skills > 0 {
         out.push(
-            Item::new(APP, "setting", "Claude Code's skill list sent with every prompt (default)")
+            Item::new(APP, "setting", "Claude Code's skill list goes out with every prompt (default)")
                 .found(1)
+                .can("adds Claude Code's skill list to prompts")
                 .count(n_skills)
                 .detail(format!("{} with names and descriptions; OPENCODE_DISABLE_CLAUDE_CODE=1 turns it off", plural(n_skills, "skill", "skills")))
                 .to(to.clone())
@@ -176,8 +177,9 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     let agents = ctx.p("AGENTS.md");
     if sessions > 0 && agents.is_file() {
         out.push(
-            Item::new(APP, "file", "~/AGENTS.md from your home folder sent with prompts")
+            Item::new(APP, "setting", "~/AGENTS.md from your home folder goes out with prompts (default)")
                 .found(1)
+                .can("adds ~/AGENTS.md to prompts")
                 .detail("opencode walks up past the project to your home folder for instruction files")
                 .to(to)
                 .from(ctx.tilde(&agents)),

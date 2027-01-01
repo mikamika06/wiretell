@@ -95,6 +95,8 @@ fn setting(ctx: &Ctx, dot: &Path) -> Item {
     detail.push_str("; \"usageStatisticsEnabled\": false in ~/.gemini/settings.json turns them off");
     Item::new(APP, "setting", if flag == Some(true) { "Usage statistics: on" } else { "Usage statistics: on (default)" })
         .found(1)
+        .can(if flag == Some(true) { "usage statistics on" } else { "usage statistics on by default" })
+        .behind("telemetry")
         .detail(detail)
         .to("Google (play.googleapis.com/log)")
         .from(ctx.tilde(&p))

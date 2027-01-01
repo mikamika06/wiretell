@@ -225,7 +225,7 @@ fn scans_synthetic_home() {
     assert!(!umber.found);
     assert!(umber.detail.as_deref().unwrap().contains("flag 4002574122 off in 2 cached flags"));
     let bridge = flags.iter().find(|i| i.title.starts_with("Remote device bridge")).unwrap();
-    assert!(bridge.found && bridge.kind == "telemetry" && bridge.counts());
+    assert!(bridge.found && bridge.kind == "access" && bridge.tone() == "amber" && !bridge.counts());
     assert_eq!(bridge.count, Some(1));
     assert!(bridge.detail.as_deref().unwrap().contains("3 tools incl. device_list_dir, device_stage_files"));
 
@@ -287,8 +287,16 @@ fn scans_synthetic_home() {
     assert!(yes);
     assert!(line.starts_with("Yes: 4 of 9 apps sent things you didn't ask for (Claude.app, Claude Code, codex CLI, opencode) · 3 key-like strings"), "{line}");
     let gsetting = find(&items, "gemini-cli", "setting");
-    assert!(gsetting.is_red() && !gsetting.counts());
-    assert!(find(&items, "claude-code", "setting").is_red());
+    assert!(gsetting.tone() == "amber" && !gsetting.counts());
+    assert_eq!(find(&items, "claude-code", "telemetry").tone(), "red");
+    assert_eq!(find(&items, "claude-code", "setting").tone(), "grey");
+    assert_eq!(beacon.tone(), "red");
+    assert_eq!(find(&items, "claude-code", "model").tone(), "grey");
+    assert_eq!(find(&items, "chatgpt", "diff").tone(), "clean");
+    assert_eq!(
+        can_do_line(&items).as_deref(),
+        Some("2 apps can do more than you asked: Claude.app (offers 3 tools on this Mac to the cloud), gemini CLI (usage statistics on by default)")
+    );
     let text = serde_json::to_string(&to_json(&items, 1.0, &ctx, false, &vers)).unwrap();
     assert!(!text.contains("Fake Chat"));
     assert!(!text.contains(&aws) && !text.contains(&gh) && !text.contains("00000000-1111"));
@@ -302,6 +310,14 @@ fn scans_synthetic_home() {
     assert_eq!(n as usize, items.len());
     let clean: i64 = conn.query_row("SELECT COUNT(*) FROM scan_items WHERE found = 0", [], |r| r.get(0)).unwrap();
     assert!(clean > 0);
+    let tones: Vec<String> = conn.prepare("SELECT DISTINCT tone FROM scan_items ORDER BY tone").unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
+    assert_eq!(tones, vec!["amber", "clean", "grey", "red"]);
+    let old = h.0.join("old.db");
+    {
+        let c = rusqlite::Connection::open(&old).unwrap();
+        c.execute_batch("CREATE TABLE scan_items (id INTEGER PRIMARY KEY, scan_id INTEGER NOT NULL, app_id TEXT NOT NULL, app TEXT NOT NULL, asked INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, count INTEGER, first_seen REAL, last_seen REAL, receiver TEXT, severity INTEGER NOT NULL, found INTEGER NOT NULL, evidence TEXT);").unwrap();
+    }
+    save(&old, 1.0, 2.0, &items).unwrap();
 }
 
 #[test]
@@ -324,7 +340,7 @@ fn clean_home_says_no() {
     h.write(".gemini/settings.json", br#"{"privacy":{"usageStatisticsEnabled":false}}"#);
     h.write("Library/Application Support/Claude/fcache", &fcache(false));
     let items = collect(&ctx_for(&h, Some(30.0), false));
-    let bad: Vec<&Item> = items.iter().filter(|i| i.is_red()).collect();
+    let bad: Vec<&Item> = items.iter().filter(|i| i.tone() == "red" || i.tone() == "amber").collect();
     assert!(bad.is_empty(), "{bad:?}");
     assert!(!answer(&items));
     assert!(find(&items, "claude-code", "setting").detail.as_deref().unwrap().starts_with("off (DISABLE_TELEMETRY"));
@@ -384,7 +400,7 @@ fn diff_gate_on_is_reported() {
     assert!(gate.title.starts_with("Code-diff upload switch was on"));
     assert!(gate.detail.as_deref().unwrap().contains("rule \"disabled\""));
     assert_eq!(gate.first_seen, Some(1_788_332_725.586));
-    assert!(gate.is_red() && !gate.counts());
+    assert!(gate.tone() == "amber" && !gate.counts());
     assert!(!answer(&items));
 }
 
@@ -452,13 +468,33 @@ fn settings_and_documented_ids_do_not_make_a_yes() {
         "Library/Application Support/Cursor/User/globalStorage/storage.json",
         br#"{"telemetry.machineId":"fake-machine-id","telemetry.devDeviceId":"fake-dev-id"}"#,
     );
+    h.write(
+        "Library/Caches/com.google.GeminiMacOS/Logs/diagnostic1.log",
+        b"20261229-103435.023 [q] [RemoteControlServiceImpl.swift] [RemoteControl] Device registered\n20261229-103436.000 [q] [ClearcutServiceImpl.swift performUpload():383] Clearcut upload failed: domain=NSURLErrorDomain code=-1009\n20261229-103437.000 [q] token scopes https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/userinfo.email\n",
+    );
     let items = collect(&ctx_for(&h, Some(30.0), false));
-    assert!(find(&items, "gemini-cli", "setting").is_red());
-    assert!(find(&items, "codex", "setting").is_red());
+    assert_eq!(find(&items, "gemini-cli", "setting").tone(), "amber");
+    assert_eq!(find(&items, "codex", "setting").tone(), "amber");
     let ids = find(&items, "cursor", "info");
-    assert!(ids.found && ids.severity == 1 && !ids.is_red() && !ids.counts());
+    assert!(ids.found && ids.severity == 1 && ids.tone() == "grey" && !ids.counts());
+    assert_eq!(find(&items, "gemini-desktop", "telemetry").tone(), "amber");
     assert_eq!(ids.count, Some(2));
     let (yes, line) = answer_line(&items);
     assert!(!yes, "{line}");
     assert_eq!(line, "No: nothing you didn't ask for was found in 9 apps");
+    assert_eq!(
+        can_do_line(&items).as_deref(),
+        Some("3 apps can do more than you asked: Gemini.app (remote-control device · tries to log usage to Google · Drive, Calendar scopes), codex CLI (analytics on by default), gemini CLI (usage statistics on by default)")
+    );
+    let json = to_json(&items, 1.0, &ctx_for(&h, Some(30.0), false), false, &[]);
+    assert_eq!(json["sent_unasked"], false);
+    assert_eq!(json["apps_can_do"][0]["app"], "Gemini.app");
+    assert!(json["items"].as_array().unwrap().iter().all(|i| i["tone"].is_string()));
+    h.write(
+        "Library/Caches/com.google.GeminiMacOS/Logs/diagnostic2.log",
+        b"20261229-113436.000 [q] [ClearcutServiceImpl.swift performUpload():383] Clearcut upload failed: domain=com.google.HTTPStatus code=400\n",
+    );
+    let items = collect(&ctx_for(&h, Some(30.0), false));
+    assert_eq!(find(&items, "gemini-desktop", "telemetry").tone(), "red");
+    assert_eq!(answer_line(&items).1, "Yes: 1 of 9 apps sent things you didn't ask for (Gemini.app)");
 }

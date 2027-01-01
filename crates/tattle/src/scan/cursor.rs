@@ -56,7 +56,7 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     let risky = mode.contains("TRAINING_ALLOWED") || mode == "PRIVACY_MODE_OFF";
     let mut it = Item::new(APP, "setting", format!("Privacy mode: {words}")).detail(format!("{}{}", left, if logged_in { "signed in" } else { "not signed in" })).from(ctx.tilde(&state));
     if risky {
-        it = it.found(1).to("Cursor");
+        it = it.found(1).to("Cursor").can("privacy mode off");
     }
     out.push(it);
     out

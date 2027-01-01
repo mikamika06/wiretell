@@ -214,6 +214,8 @@ fn setting(ctx: &Ctx) -> Item {
         Some(false) => Item::new(APP, "setting", "Analytics").detail("off ([analytics] enabled = false)").from(ctx.tilde(&p)),
         v => Item::new(APP, "setting", if v == Some(true) { "Analytics: on" } else { "Analytics: on (default)" })
             .found(1)
+            .can(if v == Some(true) { "analytics on" } else { "analytics on by default" })
+            .behind("telemetry")
             .detail("thread, turn, command and file-change events go to OpenAI; [analytics] enabled = false in ~/.codex/config.toml turns them off for the CLI")
             .to("OpenAI (chatgpt.com)")
             .from(ctx.tilde(&p)),

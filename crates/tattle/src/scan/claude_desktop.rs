@@ -288,6 +288,7 @@ fn device_check(ctx: &Ctx, base: &Path, logs: &Logs) -> Item {
     }
     Item::new(APP, "flag", title)
         .found(2)
+        .can("device check traces")
         .seen(first, last)
         .detail(parts_found.join("; "))
         .to("Anthropic")
@@ -316,15 +317,16 @@ fn bridge(ctx: &Ctx, logs: &Logs) -> Item {
         }
     }
     if n == 0 {
-        return Item::new(APP, "flag", "Remote device bridge").detail("no bridge connections in the app logs").from(ctx.tilde(&ctx.p("Library/Logs/Claude")));
+        return Item::new(APP, "access", "Remote device bridge").detail("no bridge connections in the app logs").from(ctx.tilde(&ctx.p("Library/Logs/Claude")));
     }
     let named: Vec<&str> = tools.iter().map(|s| s.as_str()).filter(|t| t.starts_with("device_")).take(4).collect();
     let mut detail = format!("connected {}; {}", plural(n, "time", "times"), plural(tools.len() as u64, "tool", "tools"));
     if !named.is_empty() {
         detail.push_str(&format!(" incl. {}", named.join(", ")));
     }
-    Item::new(APP, "telemetry", title)
+    Item::new(APP, "access", title)
         .found(1)
+        .can(format!("offers {} on this Mac to the cloud", plural(tools.len() as u64, "tool", "tools")))
         .count(n)
         .seen(first, last)
         .detail(detail)

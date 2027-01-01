@@ -52,10 +52,11 @@ fn lines<'a>(logs: &'a [(PathBuf, Vec<u8>)], pat: &'a [u8]) -> (u64, Option<f64>
 fn remote(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {
     let (n, first, last, paths) = lines(logs, b"[RemoteControl] Device registered");
     if n == 0 {
-        return Item::new(APP, "flag", "Remote control registration").detail("not in the app logs").from(ctx.tilde(&caches.join("Logs")));
+        return Item::new(APP, "access", "Remote control registration").detail("not in the app logs").from(ctx.tilde(&caches.join("Logs")));
     }
-    Item::new(APP, "identifier", "Registered this Mac with Google as a remote-control device")
+    Item::new(APP, "access", "Registered this Mac with Google as a remote-control device")
         .found(1)
+        .can("remote-control device")
         .count(n)
         .seen(first, last)
         .detail(format!("{}; the Gemini backend can ask the Mac to run its bundled tools (ExecuteRemoteTools)", plural(n, "registration", "registrations")))
@@ -66,21 +67,29 @@ fn remote(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {
 fn clearcut(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {
     let (n, first, last, paths) = lines(logs, b"ClearcutServiceImpl");
     let (failed, _, _, _) = lines(logs, b"Clearcut upload failed");
+    let (reached, _, _, _) = lines(logs, b"domain=com.google.HTTPStatus");
     let perf = util::walk(&caches.join("PerformanceLogs"), 0, &|p: &Path| p.extension().is_some_and(|x| x == "json"));
     if n == 0 {
         return Item::new(APP, "telemetry", "Usage logging to Google (Clearcut)").detail("not in the app logs").from(ctx.tilde(&caches.join("Logs")));
     }
-    let mut detail = format!("{} in its log, {} of them failed uploads", plural(n, "Clearcut line", "Clearcut lines"), util::num(failed));
+    let mut detail = format!(
+        "{} in its log, {} of them failed uploads; {} reached Google (the server answered with an error code); successful uploads leave no log line",
+        plural(n, "Clearcut line", "Clearcut lines"),
+        util::num(failed),
+        util::num(reached)
+    );
     if !perf.is_empty() {
         detail.push_str(&format!("; {} kept on disk", plural(perf.len() as u64, "performance report", "performance reports")));
     }
-    Item::new(APP, "telemetry", "Usage logging to Google (Clearcut)")
+    let it = Item::new(APP, "telemetry", "Usage logging to Google (Clearcut)")
         .found(1)
         .count(n)
         .seen(first, last)
         .detail(detail)
         .to("Google (play.googleapis.com/log)")
         .from(util::evidence(ctx, &paths, 2))
+        .can("tries to log usage to Google");
+    if reached > 0 { it } else { it.amber() }
 }
 
 fn scopes(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {
@@ -96,7 +105,7 @@ fn scopes(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {
         }
     }
     if set.is_empty() {
-        return Item::new(APP, "setting", "Google account access").detail("no token scopes in the app logs").from(ctx.tilde(&caches.join("Logs")));
+        return Item::new(APP, "access", "Google account access").detail("no token scopes in the app logs").from(ctx.tilde(&caches.join("Logs")));
     }
     let wide: Vec<&str> = ["drive", "calendar", "photos.image.readonly", "cloud-platform", "cclog"].into_iter().filter(|w| set.contains(*w)).collect();
     let mut names = Vec::new();
@@ -110,9 +119,9 @@ fn scopes(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {
         names.push("Photos");
     }
     let title = if names.is_empty() { "Signed in to Google".to_string() } else { format!("Signed in with access to your Google {}", names.join(", ")) };
-    Item::new(APP, "setting", title)
-        .asked()
-        .found(0)
+    let it = Item::new(APP, "access", title);
+    let it = if names.is_empty() { it.asked().found(0) } else { it.found(1).can(format!("{} scopes", names.join(", "))) };
+    it
         .count(set.len() as u64)
         .detail(format!("{} incl. {}", plural(set.len() as u64, "token scope", "token scopes"), wide.join(", ")))
         .to("Google")

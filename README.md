@@ -13,28 +13,28 @@ On my Mac on 1 January 2027 (shortened):
 ```
 wiretell scan · read-only, no network, no certificate · 3.9 s
 
-Did your AI apps send anything you didn't ask for? Yes: 5 of 9 apps sent things you didn't ask for (Claude.app, Gemini.app, Claude Code, codex CLI, opencode) · 166 key-like strings
+Did your AI apps send anything you didn't ask for? Yes: 5 of 9 apps sent things you didn't ask for (Claude.app, Gemini.app, Claude Code, codex CLI, opencode) · 63 key-like strings
+5 apps can do more than you asked: Claude.app (offers 79 tools on this Mac to the cloud), ChatGPT.app (diff upload switch cached on), Gemini.app (remote-control device · Drive, Calendar, Photos scopes), gemini CLI (usage statistics on by default), opencode (adds Claude Code's skill list to prompts · adds ~/AGENTS.md to prompts)
 
 Claude.app 20.12914.0
   ● Sift fraud beacon with your account id · 4 · 1 Jan 2027
     4 of 4 carried your account UUID; each also carries ~75 device fingerprint fields · to Sift Science (s-cdn.anthropic.com)
-  ● Remote device bridge offered this Mac's file tools to claude.ai · 47 · 27 Jul 2026 – 1 Jan 2027
+  ◐ Remote device bridge offered this Mac's file tools to claude.ai · 47 · 27 Jul 2026 – 1 Jan 2027
     connected 47 times; 79 tools incl. device_list_dir, device_stage_files, device_commit_files · to Anthropic (claude.ai)
 ChatGPT.app (Codex) 26.1218.102019
-  ● Code-diff upload switch was on in the app's cached flags (Statsig gate 586515394) · 2 Sep 2026
+  ◐ Code-diff upload switch was on in the app's cached flags (Statsig gate 586515394) · 2 Sep 2026
     … · live value recorded by wiretell on 1 Jan 2027: off
   checked, nothing found: Code diffs staged or sent for upload
 Claude Code 2.1.358
-  ● Read 2 secret-looking files and sent the contents to Anthropic
-    .env ×2; 3 reads · to Anthropic (api.anthropic.com)
-  ● Analytics: on (default)
-  ○ Prompts, code and files sent to the model (what you asked for) · 179,399
+  ● Read 3 secret-looking files and sent the contents to Anthropic
+  ● 1,756 usage events for Anthropic kept on disk after a failed send (retried later) · 8 Dec – 26 Dec 2026
+  ○ Prompts, code and files sent to the model (what you asked for) · 180,282
 gemini CLI 0.42.0
-  ● Usage statistics: on (default)
-  checked, nothing found: Conversations with the model
+  ◐ Usage statistics: on (default)
+  checked, nothing found: Key-like strings in saved chats
 ```
 
-The model request is what you asked for. It carries your prompt and the files the agent read, because that is how these tools work. wiretell shows it in grey. What the app sends on its own is red: analytics, telemetry, third-party hosts, device IDs. Loading its settings and checking for updates stays plain. Secrets are red wherever they appear.
+The model request is what you asked for. It carries your prompt and the files the agent read, because that is how these tools work. wiretell shows it in grey. What the app sends on its own is red (●): analytics, telemetry, third-party hosts, device IDs. What an app can do or has access to, with nothing seen sent, is amber (◐): tools it offers the cloud on your Mac, a remote-control registration, Google scopes, an analytics setting that is on. Amber never turns the answer into a Yes. Loading its settings and checking for updates stays plain. Secrets are red wherever they appear.
 
 OWNER: 3-4 sentences in your own words, true facts only (what you use every day, what you wanted to see, what you saw in your first week: measured numbers or nothing).
 
@@ -78,7 +78,7 @@ Tested on one Mac (macOS 27.2, arm64) on 1 January 2027. Same columns for every 
 |---|---|---|---|---|---|
 | ChatGPT | 26.825.32147 | `wiretell open ChatGPT`, no password | workspace path, HEAD commit, your AGENTS.md | in 75 s after launch, before typing: 45 requests, 2.1 MB, Statsig events with your email and public IP, Datadog logs, Sentry | the diff upload from openai/codex#71902 is in the app but its switch (gate 586515394) was off |
 | ChatGPT Classic | 1.2026.118 | `wiretell open "ChatGPT Classic"`, admin password | not captured yet | not captured yet | pins 32 root certificates: hosts and sizes only |
-| Claude | 20.12914.0 | `wiretell open Claude` after `wiretell trust` | not captured yet | at launch, before typing: a Sift fraud beacon with your account id and ~75 device fingerprint fields to `s-cdn.anthropic.com`; Sentry reports through `claude.ai/api/landfill`; it registers the Mac as a remote device and offers the cloud 77 tools on it (files, a shell in a VM, computer control, browser); no tool calls seen. A cache scan earlier the same day found 121 older beacons (31.05 to 14.12.2026), 40 with the account id and 45 with a chat title, before the app cleared its cache | the Umber Finch device check is not in this version |
+| Claude | 20.12914.0 | `wiretell open Claude` after `wiretell trust` | not captured yet | at launch, before typing: a Sift fraud beacon with your account id and ~75 device fingerprint fields to `s-cdn.anthropic.com`; Sentry reports through `claude.ai/api/landfill`; and, in amber because nothing was called, it registers the Mac as a remote device and offers the cloud 77 tools on it (files, a shell in a VM, computer control, browser); no tool calls seen. A cache scan earlier the same day found 121 older beacons (31.05 to 14.12.2026), 40 with the account id and 45 with a chat title, before the app cleared its cache | the Umber Finch device check is not in this version |
 | Gemini | 1.159.5.1849 | `wiretell open Gemini`, admin password | not captured yet | not captured yet | gRPC checks its own 21 roots: some hosts unreadable |
 | claude (Claude Code) | 2.1.358 | `wiretell run claude` | git status, recent commits, your email, the files it read | event logging and feature-flag requests in every run, with account and device id | none found |
 | codex | 0.150.0-alpha.12.2 | `wiretell run codex` | workspace path, HEAD commit, AGENTS.md, the files it read | 4 to 11 analytics posts per run (threads, turns, commands, file changes, no file content); none with `-c analytics.enabled=false` | none found |
