@@ -43,7 +43,7 @@ No telemetry, no update check, no account. You can check this:
 
 - `wiretell scan` under a sandbox that blocks all network access gives the same result: `sandbox-exec -p '(version 1)(allow default)(deny network*)' wiretell scan`.
 - While a capture runs, `lsof -nP -i -a -c wiretell` shows only the local listener on 127.0.0.1 and the connections the captured app asked for.
-- The code is small enough to read: `crates/tattle/src/proxy.rs` is the only place that opens a connection.
+- The code is small enough to read. Every listener binds 127.0.0.1, and the only outgoing connections are the ones the proxy in `crates/tattle/src/proxy.rs` forwards for the captured app.
 
 ## Apps
 

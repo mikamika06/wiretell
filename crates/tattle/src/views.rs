@@ -59,6 +59,14 @@ pub fn tone(kind: &str) -> Tone {
     }
 }
 
+pub fn mask_span(rule: &str, span: &str) -> String {
+    if rule.contains("password") || rule.contains("basic-auth") {
+        "•••".to_string()
+    } else {
+        wiretell_detect::mask_secret(span)
+    }
+}
+
 pub fn asked(kind: &str) -> bool {
     tone(kind) == Tone::Asked
 }
@@ -430,7 +438,7 @@ pub fn highlight(view: &str, fs: &[FlowFinding], p: &Paint, reveal: bool, asked_
                     out.push_str(&p.red(&view[a..b]));
                 } else {
                     if a == *s || a == skip_until {
-                        out.push_str(&p.red(&wiretell_detect::mask_secret(&view[*s..*e])));
+                        out.push_str(&p.red(&mask_span(&f.rule, &view[*s..*e])));
                     }
                     skip_until = *e;
                 }

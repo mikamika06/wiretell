@@ -47,15 +47,33 @@ fn clock(ts: f64, fmt: &str) -> String {
         .unwrap_or_default()
 }
 
-fn excerpt(view: &str, f: &FlowFinding) -> Option<String> {
+fn masked(view: &str, a: usize, b: usize, secrets: &[(usize, usize, String)]) -> String {
+    let mut out = String::new();
+    let mut pos = a;
+    for (s, e, rule) in secrets {
+        let (s, e) = (*s, *e);
+        if e <= pos || s >= b {
+            continue;
+        }
+        let s2 = s.max(pos);
+        out.push_str(&view[pos..s2]);
+        out.push_str(&views::mask_span(rule, &view[s..e]));
+        pos = e.min(b).max(s2);
+    }
+    if pos < b {
+        out.push_str(&view[pos..b]);
+    }
+    out
+}
+
+fn excerpt(view: &str, f: &FlowFinding, secrets: &[(usize, usize, String)]) -> Option<String> {
     let (s, e) = (f.start? as usize, f.end? as usize);
     if e > view.len() || s >= e || !view.is_char_boundary(s) || !view.is_char_boundary(e) {
         return None;
     }
     let line_start = view[..s].rfind('\n').map(|i| i + 1).unwrap_or(0);
     let line_end = view[e..].find('\n').map(|i| e + i).unwrap_or(view.len());
-    let mid = if f.kind == "secret" { f.detail.clone().unwrap_or_else(|| "•••".into()) } else { view[s..e].to_string() };
-    let mut out = format!("{}{}{}", &view[line_start..s], mid, &view[e..line_end]);
+    let mut out = masked(view, line_start, line_end, secrets);
     if out.chars().count() > 600 {
         out = out.chars().take(600).collect::<String>() + "…";
     }
@@ -165,6 +183,15 @@ pub fn build(conn: &Connection, sid: i64) -> Result<Report> {
     let mut fd = Vec::new();
     for r in &rows {
         let ff = views::flow_findings(conn, r.id)?;
+        let mut secrets: Vec<(usize, usize, String)> = ff
+            .iter()
+            .filter(|f| f.kind == "secret")
+            .filter_map(|f| match (f.start, f.end) {
+                (Some(a), Some(b)) if a >= 0 && (b as usize) <= r.view.len() && a < b && r.view.is_char_boundary(a as usize) && r.view.is_char_boundary(b as usize) => Some((a as usize, b as usize, f.rule.clone())),
+                _ => None,
+            })
+            .collect();
+        secrets.sort_unstable();
         fl.push((
             r.id,
             clock(r.ts, "%H:%M:%S"),
@@ -177,7 +204,7 @@ pub fn build(conn: &Connection, sid: i64) -> Result<Report> {
             ff.len() as i64,
         ));
         for f in ff {
-            let ex = excerpt(&r.view, &f);
+            let ex = excerpt(&r.view, &f, &secrets);
             let sh = if f.kind == "secret" || kind_shade(&r.kind) == Shade::Red { Shade::Red } else { Shade::Grey };
             fd.push((r.id, f.kind.clone(), f.label.clone(), sh, f.detail.clone().unwrap_or_default(), f.rule.clone(), ex));
         }
