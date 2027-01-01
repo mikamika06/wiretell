@@ -5,7 +5,8 @@ set -euo pipefail
 VERSION="${1:-}"
 [ -n "$VERSION" ] || die "usage: packaging/homebrew/test-local.sh <version>"
 TAP=wiretell-local/test
-CLI="$DIST/wiretell-$VERSION-macos-universal.tar.gz"
+ARCH="$(uname -m)"
+CLI="$DIST/wiretell-$VERSION-macos-$ARCH.tar.gz"
 APP="${WIRETELL_APP_ZIP:-$DIST/Wiretell-$VERSION-macos.zip}"
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
 
@@ -40,8 +41,8 @@ brew style "$tapdir/Formula/wiretell.rb" "$tapdir/Casks/wiretell.rb" || die "bre
 
 cli_sha="$(shasum -a 256 "$CLI" | cut -d' ' -f1)"
 sed -E \
-  -e "s|url \"[^\"]*macos-universal.tar.gz\"|url \"file://$CLI\"|" \
-  -e "/macos-universal/{n;s|sha256 \"[^\"]*\"|sha256 \"$cli_sha\"|;}" \
+  -e "s|url \"[^\"]*macos-$ARCH.tar.gz\"|url \"file://$CLI\"|" \
+  -e "/macos-$ARCH.tar.gz/{n;s|sha256 \"[^\"]*\"|sha256 \"$cli_sha\"|;}" \
   -e "s|^( *version )\"[^\"]*\"|\1\"$VERSION\"|" \
   "$REPO/packaging/homebrew/wiretell.rb" > "$tapdir/Formula/wiretell.rb"
 

@@ -4,7 +4,7 @@ Run from the repo root. Output goes to `dist/` (gitignored). Builds are unsigned
 
 | Step | Command |
 |---|---|
-| macOS: universal CLI, Wiretell.app, archives | `packaging/build-macos.sh <version>` |
+| macOS: arm64 and x86_64 CLI archives, Wiretell.app with the universal CLI inside | `packaging/build-macos.sh <version>` |
 | macOS: CLI only | `WIRETELL_SKIP_APP=1 packaging/build-macos.sh <version>` |
 | Linux x86_64 and aarch64 CLI, cross-compiled with zig | `packaging/build-linux.sh <version>` |
 | Write version and sha256 into the Homebrew files from `dist/SHA256SUMS` | `packaging/homebrew/update.sh <version>` |
@@ -26,10 +26,11 @@ cargo install --locked --git https://github.com/mikamika06/wiretell wiretell
 From a release tarball (`curl` does not set the quarantine attribute, so nothing has to be unblocked):
 
 ```sh
-curl -LO https://github.com/mikamika06/wiretell/releases/download/v<version>/wiretell-<version>-macos-universal.tar.gz
+arch=$(uname -m)    # arm64 or x86_64; on Linux use linux-x86_64 or linux-aarch64 below
+curl -LO https://github.com/mikamika06/wiretell/releases/download/v<version>/wiretell-<version>-macos-$arch.tar.gz
 curl -LO https://github.com/mikamika06/wiretell/releases/download/v<version>/SHA256SUMS
 shasum -a 256 --ignore-missing -c SHA256SUMS
-tar -xzf wiretell-<version>-macos-universal.tar.gz ./wiretell
+tar -xzf wiretell-<version>-macos-$arch.tar.gz ./wiretell
 ```
 
 Both need the repository to be public. Homebrew files are in `homebrew/`, for when it is.
@@ -44,7 +45,7 @@ Both need the repository to be public. Homebrew files are in `homebrew/`, for wh
 2. `packaging/release.sh v<version>`
 3. `packaging/test-linux.sh <version> docker claude` and `packaging/homebrew/test-local.sh <version>`
 4. Upload `dist/*` to the GitHub release `v<version>`.
-5. Once the repository is public: `packaging/homebrew/update.sh <version>`, then copy `homebrew/wiretell.rb` to `Formula/` and `homebrew/Casks/wiretell.rb` to `Casks/` of the tap repo.
+5. Once the repository is public: `packaging/homebrew/update.sh <version>`, then copy `homebrew/wiretell.rb` to `Formula/` and `homebrew/Casks/wiretell.rb` to `Casks/` of the tap repo `mikamika06/homebrew-tap` and push it.
 
 ## Requirements
 
@@ -62,7 +63,7 @@ brew trust wiretell-local/test
 cp packaging/homebrew/wiretell.rb "$(brew --repository wiretell-local/test)/Formula/"
 ```
 
-In the copy, point the macOS `url` to `file://<repo>/dist/wiretell-<version>-macos-universal.tar.gz` and set its `sha256` from `shasum -a 256`. Then:
+In the copy, point the macOS `url` to `file://<repo>/dist/wiretell-<version>-macos-<arch>.tar.gz` (`uname -m`) and set its `sha256` from `shasum -a 256`. Then:
 
 ```sh
 brew install wiretell-local/test/wiretell

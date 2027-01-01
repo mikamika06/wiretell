@@ -22,7 +22,13 @@ lipo -archs "$UNI" | grep -q x86_64 || die "universal binary lacks x86_64"
 lipo -archs "$UNI" | grep -q arm64 || die "universal binary lacks arm64"
 "$UNI" --version
 
-pack_cli "$UNI" "$DIST/wiretell-$VERSION-macos-universal.tar.gz"
+for pair in aarch64-apple-darwin:arm64 x86_64-apple-darwin:x86_64; do
+  t="${pair%%:*}"; arch="${pair##*:}"
+  bin="$CARGO_TARGET_DIR/$t/release/wiretell"
+  codesign --force --sign - "$bin"
+  [ "$(lipo -archs "$bin")" = "$arch" ] || die "$bin is not $arch"
+  pack_cli "$bin" "$DIST/wiretell-$VERSION-macos-$arch.tar.gz"
+done
 
 APP_ZIP="$DIST/Wiretell-$VERSION-macos.zip"
 rm -f "$APP_ZIP"
