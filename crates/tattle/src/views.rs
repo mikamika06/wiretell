@@ -580,10 +580,11 @@ pub fn show(conn: &Connection, id: i64, raw: bool, response: bool, reveal: bool)
         out,
         "{}",
         p.dim(&format!(
-            "{t} · {app} · {vendor}/{kind}{} · status {} · sent {} ({} on the wire) · received {} · {:.0} ms",
+            "{t} · {app} · received by {} · {kind}{} · status {} · sent {} ({} body on the wire) · received {} · {:.0} ms",
+            receiver_name(&vendor),
             event.map(|e| format!(" · {e}")).unwrap_or_default(),
             status.map(|s| s.to_string()).unwrap_or_else(|| "-".into()),
-            human_bytes(body.as_ref().map(|b| b.len()).unwrap_or(0) as u64),
+            human_bytes((body.as_ref().map(|b| b.len()).unwrap_or(0) + path.split_once('?').map(|(_, q)| q.len()).unwrap_or(0)) as u64),
             human_bytes(wire.unwrap_or(0) as u64),
             human_bytes(rwire.unwrap_or(0) as u64),
             dur.unwrap_or(0.0)
