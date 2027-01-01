@@ -75,7 +75,7 @@ Tested on one Mac (macOS 27.2, arm64) on 1 January 2027. Same columns for every 
 |---|---|---|---|---|---|
 | ChatGPT | 26.825.32147 | `wiretell open ChatGPT`, no password | workspace path, HEAD commit, your AGENTS.md | in 75 s after launch, before typing: 45 requests, 2.1 MB, Statsig events with your email and public IP, Datadog logs, Sentry | the diff upload from openai/codex#71902 is in the app but its switch (gate 586515394) was off |
 | ChatGPT Classic | 1.2026.118 | `wiretell open "ChatGPT Classic"`, admin password | not captured yet | not captured yet | pins 32 root certificates: hosts and sizes only |
-| Claude | 19.9903.1 | `wiretell open Claude` after `wiretell trust` | not captured yet | a Sift fraud beacon on every launch, with your account id. In the local cache: 121 beacons from 31.05 to 14.12.2026, 40 with the account id, 45 with a chat title | the Umber Finch device check is not in this version |
+| Claude | 20.12914.0 | `wiretell open Claude` after `wiretell trust` | not captured yet | at launch, before typing: a Sift fraud beacon with your account id and ~75 device fingerprint fields to `s-cdn.anthropic.com`; Sentry reports through `claude.ai/api/landfill`; it registers the Mac as a remote device and offers the cloud 77 tools on it (files, a shell in a VM, computer control, browser); no tool calls seen. A cache scan earlier the same day found 121 older beacons (31.05 to 14.12.2026), 40 with the account id and 45 with a chat title, before the app cleared its cache | the Umber Finch device check is not in this version |
 | Gemini | 1.159.5.1849 | `wiretell open Gemini`, admin password | not captured yet | not captured yet | gRPC checks its own 21 roots: some hosts unreadable |
 | claude (Claude Code) | 2.1.358 | `wiretell run claude` | git status, recent commits, your email, the files it read | event logging and feature-flag requests in every run, with account and device id | none found |
 | codex | 0.150.0-alpha.12.2 | `wiretell run codex` | workspace path, HEAD commit, AGENTS.md, the files it read | 4 to 11 analytics posts per run (threads, turns, commands, file changes, no file content); none with `-c analytics.enabled=false` | none found |
@@ -91,4 +91,15 @@ Linux (x86_64, arm64): download the tarball from Releases; `wiretell run` and `w
 
 ## Numbers
 
-MEASUREMENTS
+Measured on an M4 Max, 1 January 2027 (`packaging/MEASUREMENTS.md` has the method):
+
+| | |
+|---|---|
+| CLI size | 13.3 MB (macOS arm64), 15.6 MB (Linux x86_64) |
+| Menu-bar app | 1.5 MB universal, native SwiftUI, no Electron |
+| Proxy memory | 11.6 MB idle, 22 MB under 500 parallel requests |
+| Added latency | +0.2 ms median on a kept-alive connection |
+| `wiretell run` start-up | 8.4 ms |
+| `wiretell scan`, 30 days | 4.5 s over 18.7 GB of Claude Code transcripts |
+
+Large uploads raise memory: 20 uploads of 5 MB, 5 at a time, peaked at 161 MB.
