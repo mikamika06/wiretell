@@ -2,7 +2,7 @@ cask "wiretell" do
   version "0.1.0"
   sha256 "9154a843dc6f5faaf9e2444db0f021892a151c3f1d67d39681dba1ee8a4304c1"
 
-  url "https://github.com/mikamika06/wiretell/releases/download/v0.1.0/Wiretell-0.1.0-macos.zip"
+  url "https://github.com/mikamika06/wiretell/releases/download/v#{version}/Wiretell-#{version}-macos.zip"
   name "Wiretell"
   desc "Menu bar app that shows what AI apps send from your computer"
   homepage "https://github.com/mikamika06/wiretell"
