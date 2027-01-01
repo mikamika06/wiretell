@@ -22,6 +22,7 @@ if not built.exists():
 
 LATENCY_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 DOWN_URL = "https://speed.cloudflare.com/__down?bytes=%d"
+FALLBACK_URL = "https://fsn1-speed.hetzner.com/100MB.bin"
 UP_URL = "https://speed.cloudflare.com/__up"
 N = 200
 
@@ -166,24 +167,28 @@ with Proxy() as ups:
     ups_wall = time.time() - t0
 
 
-def download(port, n):
-    r = curl(["-o", "/dev/null", "-w", "%{http_code} %{size_download} %{time_total}", DOWN_URL % n], port)
+def download(port, url):
+    r = curl(["-o", "/dev/null", "-w", "%{http_code} %{size_download} %{time_total}", url], port)
     code, got, t = r.stdout.split()
     return code, int(float(got)), float(t)
 
 
-size = 100_000_000
-if download(None, size)[0] != "200":
-    size = 50_000_000
-d_runs, p_runs, cpu_runs, rss_runs = [], [], [], []
+for down_url, size in ((DOWN_URL % 100_000_000, 100_000_000), (DOWN_URL % 50_000_000, 50_000_000), (FALLBACK_URL, 104_857_600)):
+    if download(None, down_url)[0] == "200":
+        break
+d_runs, p_runs, cpu_runs, rss_runs, refused = [], [], [], [], set()
 for _ in range(3):
-    code, got, t = download(None, size)
+    code, got, t = download(None, down_url)
     if code == "200" and got == size:
         d_runs.append(got / t / 1e6)
+    else:
+        refused.add(code)
     with Proxy() as dl:
-        code, got, t = download(dl.port, size)
+        code, got, t = download(dl.port, down_url)
         if code == "200" and got == size:
             p_runs.append(got / t / 1e6)
+        else:
+            refused.add(code)
     cpu_runs.append(dl.cpu)
     rss_runs.append(dl.max_rss)
 
@@ -217,8 +222,42 @@ for label, path in (
     f = repo / path
     if f.exists():
         sizes.append(f"| {label} | {mb(f.stat().st_size)} |")
-apps = [a for d in ("dist", "mac/build", "mac/dist") for a in (repo / d).glob("**/Wiretell.app")]
-sizes.append(f"| Wiretell.app (universal, unpacked) | {mb(tree_size(apps[0])) if apps else 'not built yet'} |")
+app = repo / "mac/build/Wiretell.app"
+app_rows = "Not measured: `mac/build/Wiretell.app` is not built."
+if app.exists():
+    total = tree_size(app)
+    cli = app / "Contents/Resources/bin/wiretell"
+    cli_size = cli.stat().st_size if cli.exists() else 0
+    sizes.append(f"| Wiretell.app, unpacked (universal, CLI inside) | {mb(total)} |")
+    sizes.append(f"| Wiretell.app without the CLI | {mb(total - cli_size)} |")
+    p = subprocess.Popen([str(app / "Contents/MacOS/Wiretell")], env=env, cwd=project, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(20)
+
+        def cpu_seconds():
+            t = subprocess.check_output(["/bin/ps", "-o", "time=", "-p", str(p.pid)], text=True).strip()
+            total_s = 0.0
+            for part in t.split(":"):
+                total_s = total_s * 60 + float(part)
+            return total_s
+
+        c0, t0 = cpu_seconds(), time.time()
+        time.sleep(60)
+        cpu_pct = (cpu_seconds() - c0) / (time.time() - t0) * 100
+        app_rss = int(subprocess.check_output(["/bin/ps", "-o", "rss=", "-p", str(p.pid)]).strip()) * 1024
+        fp = subprocess.run(["/usr/bin/footprint", "-p", str(p.pid)], capture_output=True, text=True).stdout
+        m = re.search(r"Footprint:\s+([\d.]+)\s+(KB|MB|GB)", fp)
+        footprint = f"{m.group(1)} {m.group(2)}" if m else "not measured"
+    finally:
+        p.terminate()
+        p.wait(timeout=20)
+    app_rows = f"""Menu bar app, panel closed, reading the database left by the runs above.
+
+| | value |
+|---|---|
+| RSS after 80 s | {mb(app_rss)} |
+| physical footprint (`footprint -p`) | {footprint} |
+| CPU over 60 s idle | {cpu_pct:.2f} % of one core |"""
 for f in sorted((repo / "dist").glob(f"*iretell-{version}-*")):
     sizes.append(f"| download: {f.name} | {mb(f.stat().st_size)} |")
 
@@ -227,7 +266,7 @@ machine = f"{sysctl('hw.model')}, {sysctl('machdep.cpu.brand_string')}, {int(sys
 commit = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
 dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "crates", "Cargo.toml"], capture_output=True, text=True).stdout.strip()
 
-fmt = lambda v: f"{statistics.median(v):.1f}" if v else "failed"
+fmt = lambda v: f"{statistics.median(v):.1f}" if v else f"not measured (HTTP {', '.join(sorted(refused))})"
 md = f"""# wiretell measurements
 
 - Date: {datetime.datetime.now():%Y-%m-%d %H:%M}
@@ -254,6 +293,12 @@ Idle value is `ps -o rss` 5 s after start. Peaks are "maximum resident set size"
 | peak: 20 uploads of {mb(payload.stat().st_size)} text, 5 in parallel ({ups_ok} ok, {ups_wall:.1f} s, CPU {ups.cpu:.2f} s) | {mb(ups.max_rss)} |
 | peak: one {size // 10**6} MB download | {mb(max(rss_runs))} |
 
+macOS keeps freed large allocations in the proxy process, so the peak grows with each large request. One-off experiment on 2027-01-01 (local plain-HTTP upstream, 20 uploads of 5 MB one after another): 163 MB peak by default, 56 MB with `MallocLargeCache=0` in the proxy environment.
+
+## Wiretell.app idle
+
+{app_rows}
+
 ## Added latency
 
 `{LATENCY_URL}`, `/usr/bin/curl` `time_total`, milliseconds. Proxied means `curl -x http://127.0.0.1:PORT --cacert wiretell-ca.pem`.
@@ -272,7 +317,7 @@ Keep-alive (one curl process, first request dropped; {len(ka_direct)} direct on 
 
 ## Throughput
 
-`{DOWN_URL % size}`, median of 3 runs each, alternating (100 MB is tried first; 50 MB is used if the endpoint refuses it).
+`{down_url}`, median of 3 runs each, alternating (Cloudflare 100 MB is tried first, then 50 MB, then a 105 MB file at Hetzner, whichever the endpoint accepts).
 
 | | MB/s |
 |---|---|

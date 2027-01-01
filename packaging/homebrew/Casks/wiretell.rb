@@ -10,11 +10,14 @@ cask "wiretell" do
   depends_on macos: :sonoma
 
   app "Wiretell.app"
+  binary "#{appdir}/Wiretell.app/Contents/Resources/bin/wiretell"
 
   zap trash: "~/.wiretell"
 
   caveats <<~EOS
-    Wiretell.app is not notarized. If macOS refuses to open it, run:
+    Wiretell.app is not notarized. If macOS refuses to open it or to run `wiretell`:
       xattr -dr com.apple.quarantine "#{appdir}/Wiretell.app"
+
+    The cask already provides the `wiretell` command; do not install the formula as well.
   EOS
 end

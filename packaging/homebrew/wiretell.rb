@@ -6,17 +6,17 @@ class Wiretell < Formula
 
   on_macos do
     url "https://github.com/mikamika06/wiretell/releases/download/v0.1.0/wiretell-0.1.0-macos-universal.tar.gz"
-    sha256 "550fb9c6fd374c0fc8527fc5278e1eba1688e2462fc27b17a1a8df39751a5b8f"
+    sha256 "8f491dc582dcab3c7aeb2f4e11db4e31e7b2866549a344a3a7c3017341420b6b"
   end
 
   on_linux do
     on_intel do
       url "https://github.com/mikamika06/wiretell/releases/download/v0.1.0/wiretell-0.1.0-linux-x86_64.tar.gz"
-      sha256 "4c227a41b1cde7c510f040d29171f8eed7fde28b66d52f6f899883971feab098"
+      sha256 "78311fd574ada1efbecae8961e5ebca5e10e2a423d87d66f51ad882728b528e9"
     end
     on_arm do
       url "https://github.com/mikamika06/wiretell/releases/download/v0.1.0/wiretell-0.1.0-linux-aarch64.tar.gz"
-      sha256 "c55dd7a711d5b6d1cefa42e434107b2a1f592d5c38705c7a04df48ea41e6e526"
+      sha256 "b851c0897882571e0c76f0043fa1bf96901677b26e97eb5ff2bdf50604af4957"
     end
   end
 

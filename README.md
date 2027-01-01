@@ -85,8 +85,10 @@ Tested on one Mac (macOS 27.2, arm64) on 1 January 2027. Same columns for every 
 
 ## Install
 
-    brew install --cask wiretell     # the menu-bar app and the CLI (macOS, arm64 and x86_64)
+    brew install --cask wiretell     # the menu-bar app and the CLI (macOS 14+, arm64 and x86_64)
     brew install wiretell            # CLI only
+
+The app is not notarized yet. If macOS refuses to open it: `xattr -dr com.apple.quarantine /Applications/Wiretell.app`.
 
 Linux (x86_64, arm64): download the tarball from Releases; `wiretell run` and `wiretell scan` work there, `wiretell open` is macOS only.
 
@@ -96,11 +98,12 @@ Measured on an M4 Max, 1 January 2027 (`packaging/MEASUREMENTS.md` has the metho
 
 | | |
 |---|---|
-| CLI size | 13.3 MB (macOS arm64), 15.6 MB (Linux x86_64) |
-| Menu-bar app | 1.5 MB universal, native SwiftUI, no Electron |
-| Proxy memory | 11.6 MB idle, 22 MB under 500 parallel requests |
-| Added latency | +0.2 ms median on a kept-alive connection |
-| `wiretell run` start-up | 8.4 ms |
+| CLI size | 13.4 MB (macOS arm64), 15.6 MB (Linux x86_64) |
+| Menu-bar app | 1.7 MB native SwiftUI, 30.2 MB with the universal CLI inside; 13.6 MB download |
+| App memory, idle | 17 MB footprint (86.6 MB RSS, most of it shared system frameworks), 0.08% of one core |
+| Proxy memory | 11.7 MB idle, 22 MB under 500 parallel requests |
+| Added latency | none measurable on a kept-alive connection (median −1.3 ms, noise) |
+| `wiretell run` start-up | 8.5 ms |
 | `wiretell scan`, 30 days | 3.9 s over 18.7 GB of Claude Code transcripts |
 
-Large uploads raise memory: 20 uploads of 5 MB, 5 at a time, peaked at 161 MB.
+Large uploads raise memory: 20 uploads of 5 MB, 5 at a time, peaked at 150 MB.

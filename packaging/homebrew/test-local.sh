@@ -72,6 +72,8 @@ bin="$(brew --prefix)/bin/wiretell"
   WIRETELL_HOME="$work/home" "$bin" log | grep example.com
 )
 echo "PASS: formula"
+brew uninstall --formula "$TAP/wiretell"
+formula_installed=""
 
 if [ -f "$APP" ]; then
   app_sha="$(shasum -a 256 "$APP" | cut -d' ' -f1)"
@@ -82,10 +84,26 @@ if [ -f "$APP" ]; then
     "$REPO/packaging/homebrew/Casks/wiretell.rb" > "$tapdir/Casks/wiretell.rb"
   [ ! -e "$work/apps/Wiretell.app" ] || die "unexpected app in temp dir"
   mkdir "$work/apps"
+  link="$(brew --prefix)/bin/wiretell"
+  [ ! -e "$link" ] && [ ! -L "$link" ] || die "$link already exists; not touching it"
   cask_installed=1
   brew install --cask --appdir="$work/apps" "$TAP/wiretell"
   [ -x "$work/apps/Wiretell.app/Contents/MacOS/Wiretell" ] || die "Wiretell.app was not installed"
   codesign --verify --deep "$work/apps/Wiretell.app" && echo "codesign ok"
+  if [ -x "$work/apps/Wiretell.app/Contents/Resources/bin/wiretell" ]; then
+    [ "$(readlink "$link")" = "$work/apps/Wiretell.app/Contents/Resources/bin/wiretell" ] || die "cask did not link wiretell into $(brew --prefix)/bin"
+    if xattr -r "$work/apps/Wiretell.app" | grep -q com.apple.quarantine; then
+      echo "installed app is quarantined; applying the caveat command before running the CLI"
+      xattr -dr com.apple.quarantine "$work/apps/Wiretell.app"
+    fi
+    "$link" --version
+    WIRETELL_HOME="$work/cask-home" "$link" run curl -s https://example.com -o /dev/null
+    WIRETELL_HOME="$work/cask-home" "$link" log | grep example.com
+  fi
+  brew uninstall --cask "$TAP/wiretell"
+  cask_installed=""
+  [ ! -e "$link" ] && [ ! -L "$link" ] || die "cask uninstall left $link behind"
+  [ ! -e "$work/apps/Wiretell.app" ] || die "cask uninstall left the app behind"
   echo "PASS: cask"
 else
   echo "SKIP: cask ($APP not built)"
