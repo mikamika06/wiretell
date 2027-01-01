@@ -1,0 +1,139 @@
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::Path;
+
+pub const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS sessions (
+  id INTEGER PRIMARY KEY,
+  app_id TEXT NOT NULL,
+  app TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  command TEXT,
+  project TEXT,
+  pid INTEGER,
+  proxy_port INTEGER,
+  started_at REAL NOT NULL,
+  ended_at REAL,
+  exit_code INTEGER
+);
+CREATE TABLE IF NOT EXISTS flows (
+  id INTEGER PRIMARY KEY,
+  session_id INTEGER NOT NULL,
+  ts REAL NOT NULL,
+  duration_ms REAL,
+  app_id TEXT NOT NULL,
+  vendor TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  event TEXT,
+  summary TEXT,
+  method TEXT NOT NULL,
+  scheme TEXT NOT NULL,
+  host TEXT NOT NULL,
+  port INTEGER,
+  path TEXT NOT NULL,
+  http_version TEXT,
+  status INTEGER,
+  error TEXT,
+  req_headers TEXT,
+  req_content_type TEXT,
+  req_encoding TEXT,
+  req_wire_bytes INTEGER,
+  req_body BLOB,
+  req_body_truncated INTEGER NOT NULL DEFAULT 0,
+  res_headers TEXT,
+  res_content_type TEXT,
+  res_wire_bytes INTEGER,
+  res_body BLOB,
+  view TEXT,
+  finding_count INTEGER NOT NULL DEFAULT 0,
+  max_severity INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS findings (
+  id INTEGER PRIMARY KEY,
+  flow_id INTEGER NOT NULL,
+  session_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  severity INTEGER NOT NULL,
+  rule TEXT NOT NULL,
+  label TEXT NOT NULL,
+  detail TEXT,
+  file_path TEXT,
+  start INTEGER,
+  end INTEGER
+);
+CREATE INDEX IF NOT EXISTS flows_session ON flows(session_id);
+CREATE INDEX IF NOT EXISTS flows_ts ON flows(ts);
+CREATE INDEX IF NOT EXISTS findings_flow ON findings(flow_id);
+CREATE INDEX IF NOT EXISTS findings_session ON findings(session_id);
+INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1');
+"#;
+
+pub fn open(path: &Path) -> Result<Connection> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.execute_batch(SCHEMA)?;
+    Ok(conn)
+}
+
+pub fn open_ro(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    Ok(conn)
+}
+
+pub struct NewSession<'a> {
+    pub app_id: &'a str,
+    pub app: &'a str,
+    pub mode: &'a str,
+    pub command: Option<&'a str>,
+    pub project: Option<&'a str>,
+    pub pid: Option<i64>,
+    pub proxy_port: Option<i64>,
+}
+
+pub fn now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+pub fn create_session(conn: &Connection, s: &NewSession) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO sessions(app_id, app, mode, command, project, pid, proxy_port, started_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![s.app_id, s.app, s.mode, s.command, s.project, s.pid, s.proxy_port, now()],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn update_session_port(conn: &Connection, id: i64, port: i64, pid: Option<i64>) -> Result<()> {
+    conn.execute(
+        "UPDATE sessions SET proxy_port = ?2, pid = COALESCE(?3, pid) WHERE id = ?1",
+        params![id, port, pid],
+    )?;
+    Ok(())
+}
+
+pub fn end_session(conn: &Connection, id: i64, exit_code: Option<i32>) -> Result<()> {
+    conn.execute(
+        "UPDATE sessions SET ended_at = ?2, exit_code = ?3 WHERE id = ?1",
+        params![id, now(), exit_code],
+    )?;
+    Ok(())
+}
+
+pub fn last_session_id(conn: &Connection) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row("SELECT MAX(id) FROM sessions", [], |r| r.get::<_, Option<i64>>(0))
+        .optional()?
+        .flatten())
+}

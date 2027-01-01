@@ -1,0 +1,30 @@
+[package]
+name = "tattle"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "tattle"
+path = "src/main.rs"
+
+[dependencies]
+hudsucker = { version = "0.25", features = ["http2"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "process", "net", "time", "sync", "io-util"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+clap = { version = "4", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+flate2 = "1"
+brotli = "9"
+zstd = "0.14"
+anyhow = "1"
+http-body-util = "0.1"
+futures = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["registry", "env-filter", "fmt"] }
+libc = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+bytes = "1"
+base64 = "0.22"
+time = "0.3"
