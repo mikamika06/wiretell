@@ -47,7 +47,18 @@ No telemetry, no update check, no account. You can check this:
 
 ## Apps
 
-VENDOR_TABLE
+Tested on one Mac (macOS 27.2, arm64) on 1 January 2027. Same columns for every app. "Asked for" is the model request; "not asked for" is everything else.
+
+| App | Version | How wiretell reads it | In the model request (asked for) | Not asked for, measured | Limits |
+|---|---|---|---|---|---|
+| ChatGPT | 26.825.32147 | `wiretell open ChatGPT`, no password | workspace path, HEAD commit, your AGENTS.md | in 75 s after launch, before typing: 45 requests, 2.1 MB, Statsig events with your email and public IP, Datadog logs, Sentry | the diff upload from openai/codex#71902 is in the app but its switch (gate 586515394) was off |
+| ChatGPT Classic | 1.2026.118 | `wiretell open "ChatGPT Classic"`, admin password | not captured yet | not captured yet | pins 32 root certificates: hosts and sizes only |
+| Claude | 19.9903.1 | `wiretell open Claude` after `wiretell trust` | not captured yet | a Sift fraud beacon on every launch, with your account id. In the local cache: 121 beacons from 31.05 to 14.12.2026, 40 with the account id, 45 with a chat title | the Umber Finch device check is not in this version |
+| Gemini | 1.159.5.1849 | `wiretell open Gemini`, admin password | not captured yet | not captured yet | gRPC checks its own 21 roots: some hosts unreadable |
+| claude (Claude Code) | 2.1.358 | `wiretell run claude` | git status, recent commits, your email, the files it read | event logging and feature-flag requests in every run, with account and device id | none found |
+| codex | 0.150.0-alpha.12.2 | `wiretell run codex` | workspace path, HEAD commit, AGENTS.md, the files it read | 4 to 11 analytics posts per run (threads, turns, commands, file changes, no file content); none with `-c analytics.enabled=false` | none found |
+| gemini | 0.42.0 | `wiretell run gemini` | a listing of your project folder, each prompt sent to two models | Clearcut events with CPU, RAM, GPU and MCP server names | none found |
+| opencode | 2.5.1 | `wiretell run opencode` | your ~/AGENTS.md from outside the repo and the list of your Claude Code skills | a header with the id of the repo's first commit on every model request | none found |
 
 ## Install
 

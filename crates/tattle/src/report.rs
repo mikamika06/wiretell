@@ -20,7 +20,7 @@ struct FlowRow {
 
 fn flows(conn: &Connection, sid: i64) -> Result<Vec<FlowRow>> {
     let mut st = conn.prepare(
-        "SELECT id, ts, kind, method, host, path, COALESCE(LENGTH(req_body),0), status, COALESCE(summary, event, ''), COALESCE(view,'') FROM flows WHERE session_id = ?1 ORDER BY id",
+        "SELECT id, ts, kind, method, host, path, (COALESCE((COALESCE(LENGTH(req_body),0)+CASE WHEN INSTR(path,'?')>0 THEN LENGTH(path)-INSTR(path,'?') ELSE 0 END),0)+CASE WHEN INSTR(path,'?')>0 THEN LENGTH(path)-INSTR(path,'?') ELSE 0 END), status, COALESCE(summary, event, ''), COALESCE(view,'') FROM flows WHERE session_id = ?1 ORDER BY id",
     )?;
     let rows = st
         .query_map([sid], |r| {
@@ -118,7 +118,7 @@ pub fn build(conn: &Connection, sid: i64) -> Result<Report> {
     let cmd = s.command.clone().unwrap_or_else(|| s.app.clone());
     let project = s.project.as_deref().map(|p| home::tilde(std::path::Path::new(p)));
     let (n, sent, recv): (i64, i64, i64) = conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(LENGTH(req_body)),0), COALESCE(SUM(res_wire_bytes),0) FROM flows WHERE session_id = ?1 AND kind NOT IN ('tls_fail','passthrough')",
+        "SELECT COUNT(*), COALESCE(SUM((COALESCE(LENGTH(req_body),0)+CASE WHEN INSTR(path,'?')>0 THEN LENGTH(path)-INSTR(path,'?') ELSE 0 END)),0), COALESCE(SUM(res_wire_bytes),0) FROM flows WHERE session_id = ?1 AND kind NOT IN ('tls_fail','passthrough')",
         [sid],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
@@ -185,7 +185,7 @@ pub fn build(conn: &Connection, sid: i64) -> Result<Report> {
         let ff = views::flow_findings(conn, r.id)?;
         let mut secrets: Vec<(usize, usize, String)> = ff
             .iter()
-            .filter(|f| f.kind == "secret")
+            .filter(|f| f.kind == "secret" || f.kind == "signin")
             .filter_map(|f| match (f.start, f.end) {
                 (Some(a), Some(b)) if a >= 0 && (b as usize) <= r.view.len() && a < b && r.view.is_char_boundary(a as usize) && r.view.is_char_boundary(b as usize) => Some((a as usize, b as usize, f.rule.clone())),
                 _ => None,
@@ -205,7 +205,7 @@ pub fn build(conn: &Connection, sid: i64) -> Result<Report> {
         ));
         for f in ff {
             let ex = excerpt(&r.view, &f, &secrets);
-            let sh = if f.kind == "secret" || kind_shade(&r.kind) == Shade::Red { Shade::Red } else { Shade::Grey };
+            let sh = if f.kind == "signin" { Shade::Grey } else if f.kind == "secret" || f.kind == "capability" || kind_shade(&r.kind) == Shade::Red { Shade::Red } else { Shade::Grey };
             fd.push((r.id, f.kind.clone(), f.label.clone(), sh, f.detail.clone().unwrap_or_default(), f.rule.clone(), ex));
         }
     }

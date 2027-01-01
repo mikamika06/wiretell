@@ -60,7 +60,7 @@ fn chats(ctx: &Ctx, dot: &Path) -> Vec<Item> {
     if secrets.unique() > 0 {
         let srcs: Vec<PathBuf> = secrets.sources().into_iter().filter_map(|i| files.get(i).map(|f| f.path.clone())).collect();
         out.push(
-            Item::new(APP, "secret", format!("{} that look like keys went to Google inside chats", plural(secrets.unique(), "string", "strings")))
+            Item::new(APP, "secret", format!("{} went to Google inside chats", plural(secrets.unique(), "string that looks like a key", "strings that look like keys")))
                 .found(secrets.max_severity().max(2))
                 .count(secrets.unique())
                 .detail(secrets.labels())
@@ -89,10 +89,8 @@ fn setting(ctx: &Ctx, dot: &Path) -> Item {
         detail.push_str(", and your Google email");
     }
     detail.push_str("; \"usageStatisticsEnabled\": false in ~/.gemini/settings.json turns them off");
-    let first = util::mtime(&dot.join("installation_id"));
     Item::new(APP, "setting", if flag == Some(true) { "Usage statistics: on" } else { "Usage statistics: on (default)" })
         .found(1)
-        .seen(first, None)
         .detail(detail)
         .to("Google (play.googleapis.com/log)")
         .from(ctx.tilde(&p))

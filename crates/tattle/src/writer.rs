@@ -136,6 +136,7 @@ pub fn process(rec: &FlowRecord, detector: &Detector) -> (decode::Decoded, Vec<u
     }
     let mut findings = if d.view.is_empty() { Vec::new() } else { detector.scan(&d.view) };
     findings.extend(crate::rules::request(&rec.host, &rec.path, &d.view));
+    crate::rules::adjust(&rec.host, &d.kind, &d.vendor, &mut findings);
     findings.sort_by_key(|f| f.start.unwrap_or(usize::MAX));
     (d, body, truncated, findings)
 }

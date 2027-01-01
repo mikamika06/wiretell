@@ -243,7 +243,7 @@ pub fn open(o: OpenOpts) -> Result<i32> {
     for msg in sysproxy::restore_stale(sysproxy::pick_elevation(o.admin_prompt).unwrap_or(sysproxy::Elevation::None)) {
         eprintln!("wiretell: {msg} (left over from a capture that did not finish)");
     }
-    let project = run::project_for(o.project.as_deref());
+    let project = o.project.as_deref().and_then(|p| run::project_for(Some(p)));
     let running = instances(&t.exe);
     let mut attach_pid: Option<i32> = None;
     if let Some((pid, args)) = running.first() {

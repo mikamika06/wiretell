@@ -247,7 +247,7 @@ pub fn decode(inp: &Input) -> Decoded {
     if d.kind.is_empty() {
         d.kind = classify(inp);
     }
-    if TRACKERS.contains(&d.vendor.as_str()) && matches!(d.kind.as_str(), "other" | "auth" | "model") {
+    if TRACKERS.contains(&d.vendor.as_str()) && matches!(d.kind.as_str(), "other" | "auth" | "model" | "app") {
         d.kind = "telemetry".into();
     }
     let query = query_of(inp.path);
@@ -296,7 +296,19 @@ fn misc_label(host: &str, path: &str) -> Option<Label> {
     if h.ends_with("challenges.cloudflare.com") || p.contains("/cdn-cgi/challenge-platform") || p.contains("/turnstile/") {
         return lab_v("telemetry", "Cloudflare bot check (browser fingerprint)", "cloudflare");
     }
+    if p.ends_with("/cdn-cgi/trace") {
+        return lab("app", "network check (Cloudflare trace)");
+    }
+    if is_static_asset(&p) && !is_telemetry_path(host, &p) {
+        return lab("app", if p.ends_with("favicon.ico") { "favicon" } else { "static asset" });
+    }
     None
+}
+
+fn is_static_asset(p: &str) -> bool {
+    const EXT: &[&str] = &[".ico", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".avif", ".woff", ".woff2", ".ttf", ".otf", ".css", ".js", ".mjs", ".map", ".wasm"];
+    let last = p.rsplit('/').next().unwrap_or("");
+    EXT.iter().any(|e| last.ends_with(e))
 }
 
 fn mcp_summary(v: &Value) -> Option<(String, String)> {

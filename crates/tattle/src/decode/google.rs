@@ -23,15 +23,18 @@ pub fn label(host: &str, path: &str) -> Option<Label> {
                 "processquery" | "processfile" | "processsession" => lab("model", "Gemini prompt"),
                 "reportclientpresence" => lab("telemetry", "Gemini presence report"),
                 "createsharedconversation" | "exportmessage" => lab("files", "Gemini share or export"),
-                _ => lab("other", "Gemini app RPC"),
+                _ => lab("app", "Gemini app RPC"),
             };
         }
         if p.contains("notifyservice/") {
             if method == "executeremotetools" {
                 return lab("other", "Gemini remote tools on this Mac");
             }
-            return lab("other", "Gemini device registration");
+            return lab("app", "Gemini device registration");
         }
+    }
+    if h == "www.google.com" && p.starts_with("/async/folae") {
+        return lab("other", "Chrome AI Mode check");
     }
     if h.starts_with("speechs3proto2-pa.") {
         return lab("model", "Gemini voice");
@@ -81,6 +84,9 @@ pub fn decode(inp: &Input, json: Option<&Value>) -> Option<Decoded> {
     }
     let host = inp.host.to_ascii_lowercase();
     let path = path_only(inp.path);
+    if host == "www.google.com" && path.starts_with("/async/folae") {
+        return Some(folae(inp));
+    }
     let v = json?;
     if path.contains("generateContent") || path.contains("countTokens") || path.contains(":streamGenerateContent") {
         let req = v.get("request").unwrap_or(v);
@@ -90,6 +96,24 @@ pub fn decode(inp: &Input, json: Option<&Value>) -> Option<Decoded> {
         return Some(clearcut(v));
     }
     None
+}
+
+fn folae(inp: &Input) -> Decoded {
+    let q = super::query_of(inp.path);
+    let pairs = super::render::query_pairs(q);
+    let get = |k: &str| pairs.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone());
+    let mut out = String::from("Chrome asks google.com whether AI Mode (udm=50) is on for this browser and gets the AI Mode box setup back: tools such as Create images and Canvas, and the model picker.\n");
+    let mut parts = vec!["Chrome AI Mode check".to_string()];
+    for (k, name) in [("client_locale", "locale"), ("client_country", "country")] {
+        if let Some(v) = get(k) {
+            out.push_str(&format!("{name}: {v}\n"));
+            parts.push(format!("{name} {v}"));
+        }
+    }
+    if super::header(inp, "cookie").is_some() {
+        parts.push("with Google cookies".into());
+    }
+    Decoded::new("google", "other", "Chrome AI Mode check", Some(parts.join(" · ")), out)
 }
 
 fn is_router(req: &Value) -> bool {

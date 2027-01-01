@@ -115,7 +115,7 @@ fn sessions(ctx: &Ctx) -> Vec<Item> {
     if secrets.unique() > 0 {
         let srcs: Vec<PathBuf> = secrets.sources().into_iter().filter_map(|i| files.get(i).map(|f| f.path.clone())).collect();
         out.push(
-            Item::new(APP, "secret", format!("{} that look like keys went to OpenAI inside command output", plural(secrets.unique(), "string", "strings")))
+            Item::new(APP, "secret", format!("{} went to OpenAI inside command output", plural(secrets.unique(), "string that looks like a key", "strings that look like keys")))
                 .found(secrets.max_severity().max(2))
                 .count(secrets.unique())
                 .detail(format!("{}; in {}", secrets.labels(), plural(secrets.texts_with, "tool output", "tool outputs")))
@@ -160,8 +160,17 @@ fn analytics_posts(ctx: &Ctx) -> Item {
             }
         }
     }
+    for f in util::walk(&ctx.p(".codex/log"), 1, &|p: &Path| p.extension().is_some_and(|x| x == "log")) {
+        let Ok(b) = std::fs::read(&f.path) else { continue };
+        let k = b.split(|&c| c == b'\n').filter(|l| memchr::memmem::find(l, b"analytics-events").is_some()).count() as u64;
+        if k > 0 {
+            n += k;
+            last = Some(last.map_or(f.mtime, |x: f64| x.max(f.mtime)));
+        }
+        dbs.push(f.path);
+    }
     if dbs.is_empty() {
-        return Item::new(APP, "telemetry", title).detail("no codex log database").from(ctx.tilde(&ctx.p(".codex")));
+        return Item::new(APP, "telemetry", title).detail("no codex logs").from(ctx.tilde(&ctx.p(".codex")));
     }
     if n == 0 {
         return Item::new(APP, "telemetry", title).detail("none logged").from(util::evidence(ctx, &dbs, 2));

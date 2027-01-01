@@ -19,6 +19,7 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
 pub struct Gate {
     pub value: Option<bool>,
     pub received: Option<f64>,
+    pub rule: Option<String>,
 }
 
 pub fn statsig_gate(entries: &[(Vec<u8>, Vec<u8>)], gate: &str) -> Option<Gate> {
@@ -37,8 +38,10 @@ pub fn statsig_gate(entries: &[(Vec<u8>, Vec<u8>)], gate: &str) -> Option<Gate> 
         };
         let Some(inner) = inner else { continue };
         let received = outer.get("receivedAt").and_then(|x| x.as_f64()).map(|ms| ms / 1000.0);
-        let value = inner.get("feature_gates").and_then(|g| g.get(gate)).and_then(|g| g.get("value")).and_then(|x| x.as_bool());
-        let cand = Gate { value, received };
+        let g = inner.get("feature_gates").and_then(|g| g.get(gate));
+        let value = g.and_then(|g| g.get("value")).and_then(|x| x.as_bool());
+        let rule = g.and_then(|g| g.get("rule_id")).and_then(|x| x.as_str()).map(|s| s.to_string());
+        let cand = Gate { value, received, rule };
         let better = match &best {
             None => true,
             Some(b) => (cand.value.is_some(), cand.received.unwrap_or(0.0)) > (b.value.is_some(), b.received.unwrap_or(0.0)),
@@ -55,13 +58,17 @@ fn gate(ctx: &Ctx, base: &Path) -> Item {
     let title = format!("Code-diff upload switch (Statsig gate {DIFF_GATE})");
     let entries = leveldb::read_dir(&dir);
     match statsig_gate(&entries, DIFF_GATE) {
-        Some(Gate { value: Some(true), received }) => Item::new(APP, "flag", format!("Code-diff upload switch is on (Statsig gate {DIFF_GATE})"))
-            .found(3)
-            .seen(received, received)
-            .detail("turn diffs of your repos may be uploaded as analytics events (issue #71902)")
-            .to("OpenAI (chatgpt.com/backend-api/wham/analytics-events)")
-            .from(ctx.tilde(&dir)),
-        Some(Gate { value: Some(false), received }) => {
+        Some(Gate { value: Some(true), received, rule }) => {
+            let when = received.map(|r| format!("cached {}", util::fmt_range(Some(r), None))).unwrap_or_else(|| "cached".to_string());
+            let rule = rule.map(|r| format!(", rule \"{r}\"")).unwrap_or_default();
+            Item::new(APP, "flag", format!("Code-diff upload switch was on in the app's cached flags (Statsig gate {DIFF_GATE})"))
+                .found(2)
+                .seen(received, received)
+                .detail(format!("{when}{rule}; while on, turn diffs of your repos can go out as analytics events (issue #71902)"))
+                .to("OpenAI (chatgpt.com/backend-api/wham/analytics-events)")
+                .from(ctx.tilde(&dir))
+        }
+        Some(Gate { value: Some(false), received, .. }) => {
             let when = received.map(|r| format!(" (flags fetched {})", util::fmt_range(Some(r), None))).unwrap_or_default();
             Item::new(APP, "flag", title).detail(format!("off in the cached flags{when}")).from(ctx.tilde(&dir))
         }
@@ -164,4 +171,5 @@ fn import_scan(ctx: &Ctx, logs: &[(PathBuf, Vec<u8>)]) -> Item {
         .detail(format!("read locally, up to {} and {}; only the counts are written to its log", plural(sessions, "session", "sessions"), plural(items, "setting item", "setting items")))
         .from(util::evidence(ctx, &paths, 2))
 }
+
 

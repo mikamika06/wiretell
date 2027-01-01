@@ -64,7 +64,7 @@ CREATE TABLE flows (
   duration_ms REAL,
   app_id TEXT NOT NULL,
   vendor TEXT NOT NULL,        -- company that receives it: anthropic | openai | google | opencode | github | datadog | sentry | statsig | segment | … | other
-  kind TEXT NOT NULL,          -- model | telemetry | config | mcp | files | auth | update | other | tls_fail  (WebSocket messages: method WS)
+  kind TEXT NOT NULL,          -- model | telemetry | config | mcp | files | auth | update | app | other | passthrough | tls_fail  (WebSocket messages: method WS; app = the app's own working traffic that is neither the model call nor analytics: conversation lists, notification sockets, push registration, changelog, static assets; other = unknown or not the app's job)
   event TEXT,                  -- short decoder label: "messages", "statsig tengu_startup", "responses"
   summary TEXT,                -- one line for lists: "claude-opus · 3 messages · 2 tool results"
   method TEXT NOT NULL, scheme TEXT NOT NULL, host TEXT NOT NULL, port INTEGER, path TEXT NOT NULL,
@@ -95,9 +95,28 @@ CREATE TABLE findings (
   file_path TEXT,              -- absolute path for kind file/diff
   start INTEGER, end INTEGER   -- UTF-8 byte offsets into flows.view, NULL when not located
 );
+CREATE TABLE scans (id INTEGER PRIMARY KEY, started_at REAL NOT NULL, ended_at REAL, version TEXT);   -- one row per `wiretell scan`
+CREATE TABLE scan_items (
+  id INTEGER PRIMARY KEY,
+  scan_id INTEGER NOT NULL,
+  app_id TEXT NOT NULL,        -- same ids as sessions.app_id
+  app TEXT NOT NULL,           -- "Claude.app", "ChatGPT.app (Codex)", "ChatGPT Classic.app", "Gemini.app", "Claude Code", "codex CLI", "gemini CLI", "opencode", "Cursor"
+  asked INTEGER NOT NULL,      -- 1 = what the user asked for (the model conversation, a pairing he set up): grey; 0 = not asked: red when found
+  kind TEXT NOT NULL,          -- model | beacon | telemetry | diff | file | secret | identifier | flag | setting
+  title TEXT NOT NULL,         -- "Sift fraud beacon with your account id"; "not installed" when the app has no data on this Mac
+  detail TEXT,                 -- "40 of 121 carried your account UUID; 45 a chat title"; counts only, never titles, ids or values
+  count INTEGER,
+  first_seen REAL, last_seen REAL,
+  receiver TEXT,               -- "Sift Science (s-cdn.anthropic.com)"
+  severity INTEGER NOT NULL,   -- 0 info or nothing found, 1, 2, 3 (secret)
+  found INTEGER NOT NULL,      -- 1 found, 0 checked and not found (clean rows are kept as proof)
+  evidence TEXT                -- local paths it was read from, "~" for home, "; " between paths
+);
 ```
 
-Indexes on flows(session_id), flows(ts), findings(flow_id), findings(session_id).
+Indexes on flows(session_id), flows(ts), findings(flow_id), findings(session_id), scan_items(scan_id).
+
+`wiretell scan` reads only local files (caches, logs, transcripts, settings): no network, no certificate, no proxy. It never writes to or locks the apps' files; SQLite databases (codex logs, opencode, Cursor) are copied to a temp folder first and opened there. Transcripts (Claude Code, codex, opencode, gemini CLI) are limited to files modified in the last 30 days (`--days N`, `--all`); caches, logs and settings are read whole. The answer line is "Yes" when any row has `found = 1`, `severity >= 1` and either `asked = 0` or `kind = 'secret'`. Chat titles from beacons are printed only with `--show-titles` and never stored. Latest scan: `SELECT * FROM scan_items WHERE scan_id = (SELECT MAX(id) FROM scans)`.
 
 A flow row is inserted when the response headers arrive (or the request fails); res_body, res_wire_bytes and duration_ms are updated when the response ends. Detectors and decoders run in the writer thread before the insert, so a reader never sees a flow without its findings. `kind = tls_fail` rows have method `CONNECT` and mean the client refused wiretell's certificate (pinning or missing trust): wiretell saw the host, not the content.
 
@@ -138,6 +157,7 @@ pub fn scan_all(text: &str, project: Option<&FileIndex>, facts: &MachineFacts) -
 ## CLI
 
 ```
+wiretell scan [--days N|--all] [--json]          look back: what already left this Mac, from local files only
 wiretell run [--app ID] [--project DIR] <cmd…>   run a CLI agent through wiretell, print a summary when it exits
 wiretell open <App> [--project DIR]               launch a GUI app through wiretell
 wiretell proxy [--port N] [--app ID]              foreground proxy

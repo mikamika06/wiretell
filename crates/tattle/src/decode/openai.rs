@@ -26,7 +26,10 @@ pub fn label(host: &str, path: &str) -> Option<Label> {
         return lab("telemetry", "consent sync (bzr obi)");
     }
     if h.starts_with("ws.") {
-        return lab("other", "notifications socket");
+        return lab("app", "notifications socket");
+    }
+    if h.starts_with("learn.") && p.contains("/changelog") {
+        return lab("app", "changelog");
     }
     if p.ends_with("/codex/responses") || p.ends_with("/v1/responses") || p.ends_with("/backend-api/conversation") || p.ends_with("/backend-api/f/conversation") {
         return None;
@@ -74,7 +77,7 @@ pub fn label(host: &str, path: &str) -> Option<Label> {
         return lab("config", "eligibility check");
     }
     if p.contains("/notifications/subscription") || p.contains("/notification/subscriptions") {
-        return lab("other", "push notification registration");
+        return lab("app", "push notification registration");
     }
     if p.contains("/settings") || p.contains("/accounts/") || p.ends_with("/me") || p.contains("/profiles/me") || p.contains("/wham/usage") || p.contains("/onboarding/") {
         return lab("config", "account and settings");
@@ -83,7 +86,16 @@ pub fn label(host: &str, path: &str) -> Option<Label> {
         return lab("mcp", "connector via OpenAI");
     }
     if p.contains("/conversations") {
-        return lab("other", "conversation list");
+        return lab("app", "conversation list");
+    }
+    if p.contains("/celsius/ws/") {
+        return lab("app", "notifications socket address");
+    }
+    if p.contains("/amphora/notifications") {
+        return lab("app", "notification inbox");
+    }
+    if p.contains("/automations") {
+        return lab("app", "scheduled tasks list");
     }
     if p.contains("/files") || p.contains("/upload") {
         return lab("files", "file upload");

@@ -120,6 +120,25 @@ pub fn request(host: &str, path: &str, view: &str) -> Vec<Finding> {
     out
 }
 
+pub fn adjust(host: &str, kind: &str, vendor: &str, findings: &mut [Finding]) {
+    if kind != "app" && kind != "auth" {
+        return;
+    }
+    let own = crate::decode::vendor_of(host);
+    if own == "other" || own != vendor {
+        return;
+    }
+    for f in findings.iter_mut().filter(|f| f.kind == "secret" && f.rule == "generic-token") {
+        f.severity = 1;
+        if kind == "app" {
+            f.kind = "identifier".into();
+            f.detail = format!("{} · device or push token the app sends back to {own}, the vendor that issued it", f.detail);
+        } else {
+            f.detail = format!("{} · sent back to {own}, the vendor that issued it", f.detail);
+        }
+    }
+}
+
 pub fn response_note(path: &str, res_body: &[u8]) -> Option<String> {
     let p = path.split('?').next().unwrap_or("");
     if p.contains("statsig/bootstrap") || p.contains("/initialize") {
@@ -199,5 +218,25 @@ mod tests {
     fn gate_note() {
         let body = br#"{"feature_gates":{"586515394":{"value":false}}}"#;
         assert_eq!(response_note("/backend-api/wham/statsig/bootstrap", body).unwrap(), "ChatGPT turn-diff upload gate 586515394 is off");
+    }
+
+    fn secret(rule: &str) -> Finding {
+        finding("secret", 2, rule, "Token in token", "00…ff".into(), Some((0, 4)))
+    }
+
+    #[test]
+    fn vendor_issued_tokens_are_downgraded() {
+        let mut f = vec![secret("generic-token"), secret("openai-api-key")];
+        adjust("chatgpt.com", "app", "openai", &mut f);
+        assert_eq!((f[0].kind.as_str(), f[0].severity), ("identifier", 1));
+        assert_eq!((f[1].kind.as_str(), f[1].severity), ("secret", 2));
+        let mut f = vec![secret("generic-token")];
+        adjust("auth.openai.com", "auth", "openai", &mut f);
+        assert_eq!((f[0].kind.as_str(), f[0].severity), ("secret", 1));
+        for (host, kind, vendor) in [("chatgpt.com", "model", "openai"), ("chatgpt.com", "app", "statsig"), ("example.net", "app", "other"), ("api.anthropic.com", "app", "openai")] {
+            let mut f = vec![secret("generic-token")];
+            adjust(host, kind, vendor, &mut f);
+            assert_eq!((f[0].kind.as_str(), f[0].severity), ("secret", 2), "{host} {kind} {vendor}");
+        }
     }
 }

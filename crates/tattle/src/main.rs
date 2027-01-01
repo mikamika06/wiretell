@@ -4,6 +4,7 @@ mod decode;
 mod detect;
 mod home;
 mod open;
+mod optout;
 mod proxy;
 mod redecode;
 mod report;
@@ -49,6 +50,8 @@ enum Cmd {
         project: Option<PathBuf>,
         #[arg(short, long, help = "Do not print the summary")]
         quiet: bool,
+        #[arg(long, help = "Turn on every documented analytics off switch for this agent, to check that it sends nothing extra")]
+        off: bool,
         #[arg(required = true, allow_hyphen_values = true)]
         cmd: Vec<String>,
     },
@@ -202,7 +205,7 @@ fn main() {
 fn real_main(cli: Cli) -> Result<i32> {
     match cli.cmd {
         Cmd::Scan { days, all, json, show_titles } => scan::run(scan::Opts { days, all, json, show_titles }),
-        Cmd::Run { app, project, quiet, cmd } => run::run(run::RunOpts { cmd, app, project, quiet }),
+        Cmd::Run { app, project, quiet, off, cmd } => run::run(run::RunOpts { cmd, app, project, quiet, off }),
         Cmd::Proxy { port, app, name, project, exit_with_pid, mode } => {
             let name = name.unwrap_or_else(|| app.clone());
             run::serve(port, &app, &name, project, &mode, exit_with_pid)?;
@@ -246,7 +249,7 @@ fn real_main(cli: Cli) -> Result<i32> {
         Cmd::Sessions { limit } => {
             let conn = store::open(&home::db())?;
             let mut st = conn.prepare(
-                "SELECT s.id, s.app, s.mode, COALESCE(s.command,''), COALESCE(s.project,''), s.started_at, (SELECT COUNT(*) FROM flows f WHERE f.session_id = s.id), (SELECT COALESCE(SUM(LENGTH(req_body)),0) FROM flows f WHERE f.session_id = s.id), (SELECT COUNT(*) FROM findings x WHERE x.session_id = s.id AND x.severity = 3) FROM sessions s ORDER BY s.id DESC LIMIT ?1",
+                "SELECT s.id, s.app, s.mode, COALESCE(s.command,''), COALESCE(s.project,''), s.started_at, (SELECT COUNT(*) FROM flows f WHERE f.session_id = s.id), (SELECT COALESCE(SUM((COALESCE(LENGTH(req_body),0)+CASE WHEN INSTR(path,'?')>0 THEN LENGTH(path)-INSTR(path,'?') ELSE 0 END)),0) FROM flows f WHERE f.session_id = s.id), (SELECT COUNT(*) FROM findings x WHERE x.session_id = s.id AND x.severity = 3) FROM sessions s ORDER BY s.id DESC LIMIT ?1",
             )?;
             let rows = st.query_map([limit], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, f64>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, i64>(8)?))

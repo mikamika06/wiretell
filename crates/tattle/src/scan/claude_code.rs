@@ -221,12 +221,14 @@ fn conversations(ctx: &Ctx) -> Vec<Item> {
     });
     let mut requests: HashSet<u64> = HashSet::new();
     let mut tool_results = 0u64;
+    let mut tool_bytes = 0u64;
     let mut secrets = Secrets::default();
     let mut reads: HashMap<String, (u64, &'static str)> = HashMap::new();
     let mut first: Option<f64> = None;
     for l in locals {
         requests.extend(l.requests);
         tool_results += l.tool_results;
+        tool_bytes += l.tool_bytes;
         secrets.merge(l.secrets, &|i| i);
         for (p, (n, k)) in l.reads {
             reads.entry(p).or_insert((0, k)).0 += n;
@@ -242,7 +244,13 @@ fn conversations(ctx: &Ctx) -> Vec<Item> {
     if sub > 0 {
         detail.push_str(&format!(" + {}", plural(sub, "subagent transcript", "subagent transcripts")));
     }
-    detail.push_str(&format!(", {}, {}; {} of transcripts", plural(requests.len() as u64, "model request", "model requests"), plural(tool_results, "tool result", "tool results"), util::gb(total)));
+    detail.push_str(&format!(
+        ", {}, {} ({} of text); {} of transcripts",
+        plural(requests.len() as u64, "model request", "model requests"),
+        plural(tool_results, "tool result", "tool results"),
+        util::gb(tool_bytes),
+        util::gb(total)
+    ));
     let mut out = vec![
         Item::new(APP, "model", "Prompts, code and files sent to the model (what you asked for)")
             .asked()
@@ -256,7 +264,7 @@ fn conversations(ctx: &Ctx) -> Vec<Item> {
     if secrets.unique() > 0 {
         let srcs: Vec<PathBuf> = secrets.sources().into_iter().filter_map(|i| files.get(i).map(|f| f.path.clone())).collect();
         out.push(
-            Item::new(APP, "secret", format!("{} that look like keys went to Anthropic inside what Claude Code read", plural(secrets.unique(), "string", "strings")))
+            Item::new(APP, "secret", format!("{} went to Anthropic inside what Claude Code read", plural(secrets.unique(), "string that looks like a key", "strings that look like keys")))
                 .found(secrets.max_severity().max(2))
                 .count(secrets.unique())
                 .detail(format!("{}; in {} across {}", secrets.labels(), plural(secrets.texts_with, "tool result", "tool results"), plural(srcs.len() as u64, "transcript", "transcripts")))

@@ -1294,35 +1294,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
-    fn profile_rules() {
-        let path = std::env::var("WIRETELL_PROFILE_FILE").unwrap_or_default();
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "x".repeat(1 << 20));
-        let mut v: Vec<(f64, &str)> = Vec::new();
-        for (r, c) in RULES.iter().zip(compiled()) {
-            let t = std::time::Instant::now();
-            let n = c.re.find_iter(&text).count();
-            v.push((t.elapsed().as_secs_f64() * 1000.0, r.id));
-            let _ = n;
-        }
-        let t = std::time::Instant::now();
-        let mut cands = Vec::new();
-        scan_pem(&text, &mut cands);
-        v.push((t.elapsed().as_secs_f64() * 1000.0, "pem"));
-        let t = std::time::Instant::now();
-        scan_assignments(&text, &mut cands);
-        v.push((t.elapsed().as_secs_f64() * 1000.0, "assignments"));
-        let t = std::time::Instant::now();
-        let all = scan_secrets(&text);
-        let total = t.elapsed().as_secs_f64() * 1000.0;
-        v.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
-        println!("{} KiB total {total:.1} ms, {} findings", text.len() >> 10, all.len());
-        for (ms, id) in v.iter().take(15) {
-            println!("{ms:8.2} ms {id}");
-        }
-    }
-
-    #[test]
     fn name_segments() {
         assert_eq!(segments("OPENAI_API_KEY"), vec!["openai", "api", "key"]);
         assert_eq!(segments("apiKey"), vec!["api", "key"]);

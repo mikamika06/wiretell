@@ -1,5 +1,5 @@
 use crate::writer::{Writer, WriterCfg};
-use crate::{ca, home, proxy, store, views};
+use crate::{ca, home, optout, proxy, store, views};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -77,6 +77,7 @@ pub struct RunOpts {
     pub app: Option<String>,
     pub project: Option<PathBuf>,
     pub quiet: bool,
+    pub off: bool,
 }
 
 pub fn run(o: RunOpts) -> Result<i32> {
@@ -118,14 +119,38 @@ pub fn run(o: RunOpts) -> Result<i32> {
         let pos = argv.iter().position(|a| Path::new(a).file_name().and_then(|s| s.to_str()).map(|s| s.starts_with("opencode")).unwrap_or(false)).map(|i| i + 1).unwrap_or(1);
         argv.insert(pos, "--standalone".into());
     }
+    let mut extra_env: Vec<(String, String)> = Vec::new();
+    let mut off_note: Option<&'static str> = None;
+    if o.off {
+        let sw = optout::off_switches(&app_id);
+        for (k, v) in &sw.env {
+            extra_env.push((k.to_string(), v.to_string()));
+        }
+        if !sw.args.is_empty() {
+            let pos = argv.iter().position(|a| !a.contains('=') && Path::new(a).file_name().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase().contains("codex")).unwrap_or(false)).map(|i| i + 1).unwrap_or(1);
+            for (i, a) in sw.args.iter().enumerate() {
+                argv.insert(pos + i, a.to_string());
+            }
+        }
+        off_note = sw.missing;
+    }
+    let switches = optout::detect(&app_id, &argv, &extra_env);
+    store::set_optout(&conn, sid, &switches)?;
     let mut command = std::process::Command::new(&argv[0]);
     command.args(&argv[1..]);
     command.envs(proxy_env(running.port));
+    command.envs(extra_env.iter().map(|(a, b)| (a.as_str(), b.as_str())));
     command.env("WIRETELL_SESSION", sid.to_string());
     if !o.quiet {
         let p = views::Paint::stderr();
         let proj = project.as_deref().map(|x| format!(" · files matched against {}", home::tilde(x))).unwrap_or_default();
         eprintln!("{}", p.dim(&format!("wiretell: recording {} (session {sid}{proj}) · details after it exits", info.name)));
+        if !switches.is_empty() {
+            eprintln!("{}", p.dim(&format!("wiretell: analytics off ({}): anything sent anyway will be marked", switches.join(", "))));
+        }
+        if let Some(n) = off_note {
+            eprintln!("{}", p.dim(&format!("wiretell: {n}")));
+        }
     }
     let mut child = command.spawn().with_context(|| format!("could not start {}", o.cmd[0]))?;
     unsafe {

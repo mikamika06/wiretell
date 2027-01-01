@@ -216,7 +216,7 @@ fn scans_synthetic_home() {
     let model = find(&items, "claude-code", "model");
     assert!(model.asked && model.found && model.severity == 0);
     assert_eq!(model.count, Some(2));
-    assert!(model.detail.as_deref().unwrap().starts_with("1 session + 1 subagent transcript"));
+    assert!(model.detail.as_deref().unwrap().starts_with("1 session + 1 subagent transcript, 2 model requests, 1 tool result"));
     let secret = find(&items, "claude-code", "secret");
     assert!(secret.found && !secret.asked && secret.severity >= 2);
     assert_eq!(secret.count, Some(1));
@@ -323,4 +323,61 @@ fn chat_titles_and_toml() {
     assert_eq!(codex::toml_bool("[analytics]\nenabled = false # off\n", "analytics", "enabled"), Some(false));
     assert_eq!(codex::toml_bool("analytics.enabled = true\n", "analytics", "enabled"), Some(true));
     assert_eq!(codex::toml_bool("[other]\nenabled = false\n", "analytics", "enabled"), None);
+}
+
+#[test]
+fn diff_gate_on_is_reported() {
+    let h = Home::new("gate");
+    let evals = serde_json::json!({
+        "receivedAt": 1_788_332_725_586u64,
+        "data": serde_json::json!({"feature_gates": {"586515394": {"value": true, "rule_id": "disabled"}}}).to_string()
+    })
+    .to_string();
+    let older = serde_json::json!({
+        "receivedAt": 1_700_000_000_000u64,
+        "data": serde_json::json!({"feature_gates": {"586515394": {"value": false}}}).to_string()
+    })
+    .to_string();
+    let ls = h.0.join("Library/Application Support/Codex/Default/Local Storage/leveldb");
+    std::fs::create_dir_all(&ls).unwrap();
+    std::fs::write(
+        ls.join("000005.ldb"),
+        leveldb::testing::table(&[(leveldb::testing::ls_key("app://-", "statsig.cached.evaluations.1"), leveldb::testing::ls_utf16(&evals))], 4),
+    )
+    .unwrap();
+    std::fs::write(
+        ls.join("000009.log"),
+        leveldb::testing::log(&[(leveldb::testing::ls_key("app://-", "statsig.cached.evaluations.2"), leveldb::testing::ls_utf16(&older))], 11),
+    )
+    .unwrap();
+    let items = collect(&ctx_for(&h, Some(30.0), false));
+    let gate = find(&items, "chatgpt", "flag");
+    assert!(gate.found && gate.severity == 2 && !gate.asked);
+    assert!(gate.title.starts_with("Code-diff upload switch was on"));
+    assert!(gate.detail.as_deref().unwrap().contains("rule \"disabled\""));
+    assert_eq!(gate.first_seen, Some(1_788_332_725.586));
+    assert!(answer(&items));
+}
+
+#[test]
+fn opencode_legacy_storage_and_codex_text_log() {
+    let h = Home::new("legacy");
+    let mut rng = Rng(0x1234_5678_9abc_def1);
+    let gh = format!("ghp_{}", rng.pick(ALNUM, 36));
+    let now_ms = (store::now() * 1000.0) as u64;
+    h.write(
+        ".local/share/opencode/storage/session/proj/ses_1.json",
+        serde_json::json!({"id": "ses_1", "time": {"created": now_ms, "updated": now_ms}}).to_string().as_bytes(),
+    );
+    h.write(
+        ".local/share/opencode/storage/part/msg_1/prt_1.json",
+        serde_json::json!({"type": "tool", "tool": "bash", "state": {"status": "completed", "output": format!("GITHUB_TOKEN={gh}")}}).to_string().as_bytes(),
+    );
+    h.write(".codex/log/codex-tui.log", b"POST https://chatgpt.com/backend-api/codex/analytics-events/events 200\nother line\n");
+    let items = collect(&ctx_for(&h, Some(30.0), false));
+    let model = find(&items, "opencode", "model");
+    assert!(model.found && model.count == Some(1));
+    assert!(model.evidence.as_deref().unwrap().ends_with("opencode/storage"));
+    assert_eq!(find(&items, "opencode", "secret").count, Some(1));
+    assert_eq!(find(&items, "codex", "telemetry").count, Some(1));
 }

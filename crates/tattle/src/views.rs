@@ -48,12 +48,12 @@ pub enum Tone {
 
 pub const ASKED_KINDS: &[&str] = &["model", "mcp", "files", "auth"];
 pub const ASKED_SQL: &str = "('model','mcp','files','auth')";
-pub const NEUTRAL_SQL: &str = "('config','update','passthrough')";
+pub const NEUTRAL_SQL: &str = "('config','update','passthrough','app')";
 
 pub fn tone(kind: &str) -> Tone {
     if ASKED_KINDS.contains(&kind) {
         Tone::Asked
-    } else if kind == "update" || kind == "passthrough" || kind == "config" {
+    } else if kind == "update" || kind == "passthrough" || kind == "config" || kind == "app" {
         Tone::Neutral
     } else {
         Tone::NotAsked
@@ -109,18 +109,55 @@ pub struct HostRow {
     pub kinds: String,
     pub asked: bool,
     pub neutral: bool,
+    pub receivers: Vec<String>,
+}
+
+pub fn receiver_name(v: &str) -> String {
+    match v {
+        "sift" => "Sift".into(),
+        "statsig" => "Statsig".into(),
+        "datadog" => "Datadog".into(),
+        "sentry" => "Sentry".into(),
+        "cloudflare" => "Cloudflare".into(),
+        "segment" => "Segment".into(),
+        "growthbook" => "GrowthBook".into(),
+        "amplitude" => "Amplitude".into(),
+        "mixpanel" => "Mixpanel".into(),
+        "posthog" => "PostHog".into(),
+        "intercom" => "Intercom".into(),
+        other => {
+            let mut c = other.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        }
+    }
+}
+
+fn hidden_receivers(host: &str, vendors: &str) -> Vec<String> {
+    let h = host.to_ascii_lowercase();
+    vendors
+        .split(',')
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty() && *v != "other" && !h.contains(&v.to_ascii_lowercase()))
+        .filter(|v| !matches!((*v, h.as_str()), ("openai", x) if x.ends_with("chatgpt.com") || x.ends_with("oaiusercontent.com")))
+        .filter(|v| !matches!((*v, h.as_str()), ("anthropic", x) if x.ends_with("claude.ai") || x.ends_with("claudeusercontent.com")))
+        .filter(|v| !matches!((*v, h.as_str()), ("google", x) if x.ends_with("gvt1.com") || x.ends_with("gstatic.com")))
+        .map(receiver_name)
+        .collect()
 }
 
 pub fn hosts(conn: &Connection, sid: i64) -> Result<Vec<HostRow>> {
     let sql = format!(
-        "SELECT host, COUNT(*), COALESCE(SUM(LENGTH(req_body)),0), GROUP_CONCAT(kind), CASE WHEN kind IN {ASKED_SQL} THEN 0 WHEN kind IN {NEUTRAL_SQL} THEN 1 ELSE 2 END AS tone FROM flows WHERE session_id = ?1 AND kind NOT IN ('tls_fail','passthrough') GROUP BY host, tone ORDER BY tone, 3 DESC"
+        "SELECT host, COUNT(*), COALESCE(SUM((COALESCE(LENGTH(req_body),0)+CASE WHEN INSTR(path,'?')>0 THEN LENGTH(path)-INSTR(path,'?') ELSE 0 END)),0), GROUP_CONCAT(kind), CASE WHEN kind IN {ASKED_SQL} THEN 0 WHEN kind IN {NEUTRAL_SQL} THEN 1 ELSE 2 END AS tone, GROUP_CONCAT(DISTINCT vendor) FROM flows WHERE session_id = ?1 AND kind NOT IN ('tls_fail','passthrough') GROUP BY host, tone ORDER BY tone, 3 DESC"
     );
     let mut st = conn.prepare(&sql)?;
     let rows = st
         .query_map([sid], |r| {
             let kinds: String = r.get::<_, Option<String>>(3)?.unwrap_or_default();
             let t: i64 = r.get(4)?;
-            Ok(HostRow { host: r.get(0)?, n: r.get(1)?, bytes: r.get(2)?, kinds, asked: t == 0, neutral: t == 1 })
+            let host: String = r.get(0)?;
+            let vendors: String = r.get::<_, Option<String>>(5)?.unwrap_or_default();
+            let receivers = hidden_receivers(&host, &vendors);
+            Ok(HostRow { host, n: r.get(1)?, bytes: r.get(2)?, kinds, asked: t == 0, neutral: t == 1, receivers })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows
@@ -177,7 +214,7 @@ pub struct Split {
 
 pub fn split(conn: &Connection, sid: i64) -> Result<Split> {
     let sql = format!(
-        "SELECT COALESCE(SUM(kind IN {ASKED_SQL}),0), COALESCE(SUM(CASE WHEN kind IN {ASKED_SQL} THEN LENGTH(req_body) END),0), COALESCE(SUM(kind NOT IN {ASKED_SQL} AND kind NOT IN ('tls_fail','update','passthrough','config')),0), COALESCE(SUM(CASE WHEN kind NOT IN {ASKED_SQL} AND kind NOT IN ('tls_fail','update','passthrough','config') THEN LENGTH(req_body) END),0), COUNT(DISTINCT CASE WHEN kind NOT IN {ASKED_SQL} AND kind NOT IN ('update','passthrough','config') THEN host END), COALESCE(SUM(kind='tls_fail'),0) FROM flows WHERE session_id = ?1"
+        "SELECT COALESCE(SUM(kind IN {ASKED_SQL}),0), COALESCE(SUM(CASE WHEN kind IN {ASKED_SQL} THEN (COALESCE(LENGTH(req_body),0)+CASE WHEN INSTR(path,'?')>0 THEN LENGTH(path)-INSTR(path,'?') ELSE 0 END) END),0), COALESCE(SUM(kind NOT IN {ASKED_SQL} AND kind NOT IN ('tls_fail','update','passthrough','config','app')),0), COALESCE(SUM(CASE WHEN kind NOT IN {ASKED_SQL} AND kind NOT IN ('tls_fail','update','passthrough','config','app') THEN (COALESCE(LENGTH(req_body),0)+CASE WHEN INSTR(path,'?')>0 THEN LENGTH(path)-INSTR(path,'?') ELSE 0 END) END),0), COUNT(DISTINCT CASE WHEN kind NOT IN {ASKED_SQL} AND kind NOT IN ('update','passthrough','config','app') THEN host END), COALESCE(SUM(kind='tls_fail'),0) FROM flows WHERE session_id = ?1"
     );
     let (asked_n, asked_bytes, unasked_n, unasked_bytes, unasked_hosts, tls) =
         conn.query_row(&sql, [sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
@@ -204,7 +241,7 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
     let p = Paint::stderr();
     let s = session(conn, sid)?;
     let (n, sent, recv): (i64, i64, i64) = conn.query_row(
-        "SELECT COALESCE(SUM(kind NOT IN ('tls_fail','passthrough')),0), COALESCE(SUM(LENGTH(req_body)),0), COALESCE(SUM(res_wire_bytes),0) FROM flows WHERE session_id = ?1",
+        "SELECT COALESCE(SUM(kind NOT IN ('tls_fail','passthrough')),0), COALESCE(SUM((COALESCE(LENGTH(req_body),0)+CASE WHEN INSTR(path,'?')>0 THEN LENGTH(path)-INSTR(path,'?') ELSE 0 END)),0), COALESCE(SUM(res_wire_bytes),0) FROM flows WHERE session_id = ?1",
         [sid],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
@@ -213,6 +250,10 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
     let fa = findings_agg(conn, sid)?;
     let cmd = s.command.clone().unwrap_or_else(|| s.app.clone());
     let cmd = cmd.strip_prefix("wiretell ").map(String::from).unwrap_or(cmd);
+    let cmd = match cmd.split_once(' ') {
+        Some((first, rest)) if first.contains('/') => format!("{} {rest}", std::path::Path::new(first).file_name().and_then(|s| s.to_str()).unwrap_or(first)),
+        _ => cmd,
+    };
     let cmd_short: String = if cmd.chars().count() > 60 { format!("{}…", cmd.chars().take(59).collect::<String>()) } else { cmd };
     writeln!(out)?;
     writeln!(
@@ -231,7 +272,8 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
         why.push(format!("{} ({}) to {}", plural(sp.unasked_n, "request", "requests"), human_bytes(sp.unasked_bytes as u64), plural(sp.unasked_hosts, "host", "hosts")));
     }
     if sp.secrets > 0 {
-        why.push(plural(sp.secrets, "secret", "secrets"));
+        let only_model = fa.iter().filter(|f| f.kind == "secret").all(|f| f.unasked_flows == 0);
+        why.push(if only_model { format!("{} inside the model request", plural(sp.secrets, "secret", "secrets")) } else { plural(sp.secrets, "secret", "secrets") });
     }
     if sp.tls > 0 && sp.unasked_n == 0 {
         why.push(format!("{} it would not let wiretell read", plural(sp.tls, "connection", "connections")));
@@ -263,7 +305,8 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
     if !unasked_hosts.is_empty() || sp.tls > 0 {
         writeln!(out, "  {}", p.red(&format!("not asked for: {} · {}", plural(sp.unasked_n, "request", "requests"), human_bytes(sp.unasked_bytes as u64))))?;
         for h in unasked_hosts.iter().take(10) {
-            let line = format!("{:<w$}  {:>4} req  {:>9}  {}", h.host, h.n, human_bytes(h.bytes as u64), h.kinds, w = w);
+            let recv = if h.receivers.is_empty() { String::new() } else { format!(" · received by {}", h.receivers.join(", ")) };
+            let line = format!("{:<w$}  {:>4} req  {:>9}  {}{recv}", h.host, h.n, human_bytes(h.bytes as u64), h.kinds, w = w);
             writeln!(out, "    {}", p.red(&line))?;
         }
         if unasked_hosts.len() > 10 {
@@ -282,6 +325,19 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
         let ids: Vec<String> = fa.iter().filter(|f| f.kind == "identifier" && f.unasked_flows > 0).map(|f| f.label.trim_start_matches("your ").to_string()).collect();
         if !ids.is_empty() {
             writeln!(out, "    {}", p.red(&format!("with your {}", ids.join(", "))))?;
+        }
+    }
+    let switches = crate::store::optout(conn, sid);
+    if !switches.is_empty() {
+        let (tn, tb, th): (i64, i64, Option<String>) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM((COALESCE(LENGTH(req_body),0)+CASE WHEN INSTR(path,'?')>0 THEN LENGTH(path)-INSTR(path,'?') ELSE 0 END)),0), GROUP_CONCAT(DISTINCT host) FROM flows WHERE session_id = ?1 AND kind = 'telemetry'",
+            [sid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if tn > 0 {
+            writeln!(out, "  {}", p.red(&format!("analytics were off ({}), still sent: {} ({}) to {}", switches.join(", "), plural(tn, "telemetry request", "telemetry requests"), human_bytes(tb as u64), th.unwrap_or_default())))?;
+        } else {
+            writeln!(out, "  off switch held: no telemetry requests with {}", switches.join(", "))?;
         }
     }
     let neutral_hosts: Vec<&HostRow> = hs.iter().filter(|h| h.neutral).collect();
@@ -310,6 +366,15 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
     if secrets.len() > 10 {
         writeln!(out, "  {}", p.red(&format!("… {} more secrets", secrets.len() - 10)))?;
     }
+    let caps: Vec<&FindingAgg> = fa.iter().filter(|f| f.kind == "capability").collect();
+    for f in caps.iter().take(6) {
+        let d = if f.detail.chars().count() > 140 { format!("{}…", f.detail.chars().take(139).collect::<String>()) } else { f.detail.clone() };
+        writeln!(out, "  {}", p.red(&format!("{}: {}", f.label, d)))?;
+    }
+    let signins: Vec<String> = fa.iter().filter(|f| f.kind == "signin").map(|f| f.detail.clone()).collect();
+    if !signins.is_empty() {
+        writeln!(out, "  {}", p.grey(&format!("signs in to its own service: {}", signins.join(", "))))?;
+    }
     let asked_ids: Vec<String> = fa.iter().filter(|f| f.kind == "identifier" && f.unasked_flows == 0).map(|f| f.label.trim_start_matches("your ").to_string()).collect();
     if !asked_ids.is_empty() {
         writeln!(out, "  {}", p.grey(&format!("in the model requests also: your {}", asked_ids.join(", "))))?;
@@ -335,7 +400,7 @@ pub fn print_log(conn: &Connection, session: Option<i64>, limit: i64, only_findi
 pub fn print_log_after(conn: &Connection, session: Option<i64>, limit: i64, only_findings: bool, kind: Option<&str>, after: Option<i64>) -> Result<i64> {
     let p = Paint::stdout();
     let mut sql = String::from(
-        "SELECT f.id, f.ts, s.app, f.kind, f.method, f.host, f.path, LENGTH(f.req_body), f.status, COALESCE(f.summary, f.event, ''), f.finding_count, f.max_severity, f.error FROM flows f JOIN sessions s ON s.id = f.session_id WHERE 1=1",
+        "SELECT f.id, f.ts, s.app, f.kind, f.method, f.host, f.path, (COALESCE(LENGTH(f.req_body),0)+CASE WHEN INSTR(f.path,'?')>0 THEN LENGTH(f.path)-INSTR(f.path,'?') ELSE 0 END), f.status, COALESCE(f.summary, f.event, ''), f.finding_count, f.max_severity, f.error FROM flows f JOIN sessions s ON s.id = f.session_id WHERE 1=1",
     );
     if let Some(sid) = session {
         sql.push_str(&format!(" AND f.session_id = {sid}"));
@@ -437,7 +502,7 @@ pub fn highlight(view: &str, fs: &[FlowFinding], p: &Paint, reveal: bool, asked_
     cuts.sort_unstable();
     cuts.dedup();
     let rank = |k: &str| match k {
-        "secret" => 3,
+        "secret" | "signin" => 3,
         "identifier" => 1,
         _ => 2,
     };
@@ -451,12 +516,13 @@ pub fn highlight(view: &str, fs: &[FlowFinding], p: &Paint, reveal: bool, asked_
         let a = a.max(skip_until);
         let top = spans.iter().filter(|(s, e, _)| *s <= a && *e >= b).max_by_key(|(_, _, f)| rank(&f.kind));
         match top {
-            Some((s, e, f)) if f.kind == "secret" => {
+            Some((s, e, f)) if f.kind == "secret" || f.kind == "signin" => {
+                let paint = |t: &str| if f.kind == "signin" { p.grey(t) } else { p.red(t) };
                 if reveal {
-                    out.push_str(&p.red(&view[a..b]));
+                    out.push_str(&paint(&view[a..b]));
                 } else {
                     if a == *s || a == skip_until {
-                        out.push_str(&p.red(&mask_span(&f.rule, &view[*s..*e])));
+                        out.push_str(&paint(&mask_span(&f.rule, &view[*s..*e])));
                     }
                     skip_until = *e;
                 }
@@ -532,7 +598,7 @@ pub fn show(conn: &Connection, id: i64, raw: bool, response: bool, reveal: bool)
     let fs = flow_findings(conn, id)?;
     for f in &fs {
         let line = format!("{} {}: {} {}", f.kind, f.label, f.detail.clone().unwrap_or_default(), p.dim(&format!("[{}]", f.rule)));
-        let painted = if f.kind == "secret" || !asked(&kind) { p.red(&line) } else { p.grey(&line) };
+        let painted = if f.kind == "signin" { p.grey(&line) } else if f.kind == "secret" || !asked(&kind) { p.red(&line) } else { p.grey(&line) };
         writeln!(out, "  {painted}")?;
     }
     writeln!(out)?;

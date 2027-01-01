@@ -17,16 +17,55 @@ pub fn label(host: &str, path: &str) -> Option<Label> {
         return lab_v("telemetry", "Sift script", "sift");
     }
     if h.starts_with("bridge.") {
-        return lab("other", "remote device bridge");
+        return lab("app", "remote device bridge");
     }
     if h.starts_with("mcp-proxy.") {
         return lab("mcp", "connector via Anthropic");
     }
-    if p.ends_with("/v1/messages") || p.ends_with("/count_tokens") || p.contains("/completion") || p.ends_with("/chat_conversations") {
+    if p.ends_with("/v1/messages") || p.ends_with("/count_tokens") || p.contains("/completion") {
         return None;
     }
     if p.contains("event_logging") {
         return lab("telemetry", "event_logging");
+    }
+    if p.contains("/claudeai-rpc/") {
+        if p.contains("presence") {
+            return lab("telemetry", "app presence report");
+        }
+        if p.contains("conversationservice/") {
+            return lab("app", "conversation");
+        }
+        return lab("app", "claude.ai RPC");
+    }
+    if p.contains("/reflections/time_spent") {
+        return lab("telemetry", "time spent in the app");
+    }
+    if p.contains("/privacy-consents") {
+        return lab("config", "training-consent check");
+    }
+    if p.contains("/cowork/remote_devices") {
+        return lab("app", "remote devices");
+    }
+    if p.contains("/v1/code/sessions/watch") {
+        return lab("app", "waits for cloud sessions that use this Mac");
+    }
+    if p.starts_with("/v1/code/") {
+        return lab("app", "Cowork sessions list");
+    }
+    if p.starts_with("/v1/environment_providers") {
+        return lab("app", "cloud environments list");
+    }
+    if p.contains("/mcp/v2/bootstrap") {
+        return lab("mcp", "connector bootstrap");
+    }
+    if p.contains("/mcp/remote_servers") {
+        return lab("config", "connector list");
+    }
+    if p.contains("/edge-api/client-health") {
+        return lab("app", "client health check");
+    }
+    if p.ends_with("/ping.txt") || p == "/" {
+        return lab("app", if p == "/" { "web app page" } else { "connectivity check" });
     }
     if p.contains("/landfill") {
         return lab_v("telemetry", "Sentry errors via claude.ai", "sentry");
@@ -43,8 +82,34 @@ pub fn label(host: &str, path: &str) -> Option<Label> {
     if p.contains("/desktop/features") {
         return lab("config", "GrowthBook features");
     }
-    if p.contains("/claude_cli/bootstrap") {
-        return lab("config", "bootstrap");
+    if p.contains("/claude_cli/bootstrap") || p.ends_with("api/bootstrap") || p.contains("api/bootstrap/") {
+        return lab("app", "bootstrap");
+    }
+    if p.ends_with("/chat_conversations") || p.ends_with("/chat_conversations_v2") {
+        return lab("app", "conversation list");
+    }
+    if p.contains("/chat_conversations") {
+        return lab("app", "conversation");
+    }
+    if p.starts_with("/api/frame/") && !p.contains("/frame/contract") {
+        return lab("app", "artifacts");
+    }
+    if p.ends_with("/api/account") || p.ends_with("/subscription_details") || p.ends_with("/usage") {
+        return lab("config", "account and plan");
+    }
+    if p.contains("/experiences/") {
+        return lab("config", "in-app announcements");
+    }
+    if p.ends_with("/user_settings") || p.ends_with("/memory/settings") {
+        return lab("config", "settings");
+    }
+    if let Some(rest) = p.strip_prefix("/api/organizations/") {
+        if !rest.is_empty() && !rest.contains('/') {
+            return lab("app", "organization");
+        }
+    }
+    if p.contains("/api/organizations/") && ["/projects", "/list_styles", "/starred", "/notification", "/sync/"].iter().any(|x| p.contains(x)) {
+        return lab("app", "app lists");
     }
     if p.contains("claude_code_grove") {
         return lab("config", "training-consent state");
@@ -87,6 +152,18 @@ pub fn decode(inp: &Input, json: Option<&Value>) -> Option<Decoded> {
         return telemetry::rum(inp, json);
     }
     let v = json?;
+    if inp.method == "POST" && p.ends_with("/chat_conversations") {
+        let mut out = String::new();
+        render_value(v, "", &mut out, 0);
+        let mut parts = vec!["new conversation".to_string()];
+        if let Some(m) = v.get("model").and_then(|m| m.as_str()) {
+            parts.push(m.to_string());
+        }
+        if let Some(n) = v.get("name").and_then(|n| n.as_str()).filter(|n| !n.is_empty()) {
+            parts.push(format!("named \"{}\"", n.chars().take(40).collect::<String>()));
+        }
+        return Some(Decoded::new("anthropic", "app", "new conversation", Some(parts.join(" · ")), out));
+    }
     if p.ends_with("/v1/messages") || p.ends_with("/v1/messages/count_tokens") {
         return Some(messages(inp, v, path));
     }

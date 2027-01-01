@@ -1,6 +1,106 @@
 use super::util::{self, Secrets, plural};
 use super::{Ctx, Item, json};
 use std::collections::{BTreeSet, HashSet};
+use std::path::Path;
+
+#[derive(Default)]
+struct Acc {
+    sessions: u64,
+    shared: u64,
+    first: Option<f64>,
+    last: Option<f64>,
+    providers: BTreeSet<String>,
+    outputs: u64,
+    seen: HashSet<u64>,
+    secrets: Secrets,
+}
+
+impl Acc {
+    fn session(&mut self, created: Option<f64>, updated: Option<f64>, share: Option<&str>, provider: Option<String>) {
+        self.sessions += 1;
+        if share.is_some_and(|s| !s.is_empty()) {
+            self.shared += 1;
+        }
+        if let Some(t) = created {
+            self.first = Some(self.first.map_or(t, |x: f64| x.min(t)));
+        }
+        if let Some(t) = updated.or(created) {
+            self.last = Some(self.last.map_or(t, |x: f64| x.max(t)));
+        }
+        if let Some(p) = provider {
+            self.providers.insert(p);
+        }
+    }
+
+    fn tool_part(&mut self, data: &[u8]) {
+        let Some(state) = json::get(data, 0, b"state") else { return };
+        let mut texts = Vec::new();
+        for key in [&b"output"[..], b"content"] {
+            if let Some(sp) = json::get(&data[..state.1], state.0, key) {
+                json::texts(data, sp, &mut texts);
+            }
+        }
+        for t in texts {
+            if self.seen.insert(util::fxhash(t.as_bytes())) {
+                self.outputs += 1;
+                self.secrets.scan(&t, 0);
+            }
+        }
+    }
+}
+
+fn provider_of(model: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(model)
+        .ok()
+        .and_then(|v| v.get("providerID").or_else(|| v.get("provider_id")).and_then(|x| x.as_str()).map(|s| s.to_string()))
+        .or_else(|| model.split_once('/').map(|x| x.0.to_string()))
+}
+
+fn read_db(ctx: &Ctx, db: &Path, acc: &mut Acc) -> bool {
+    let Some(conn) = util::open_copy(ctx, db) else { return false };
+    let since_ms = ctx.since.map(|s| (s * 1000.0) as i64).unwrap_or(0);
+    if let Ok(mut st) = conn.prepare("SELECT time_created, time_updated, share_url, model FROM session_v2 WHERE COALESCE(time_updated, time_created) >= ?1")
+        && let Ok(rows) = st.query_map([since_ms], |r| {
+            Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?))
+        })
+    {
+        for (created, updated, share, model) in rows.flatten() {
+            acc.session(created.map(|c| c as f64 / 1000.0), updated.map(|c| c as f64 / 1000.0), share.as_deref(), model.as_deref().and_then(provider_of));
+        }
+    }
+    if let Ok(mut st) = conn.prepare("SELECT data FROM session_part WHERE type = 'tool' AND COALESCE(time_updated, time_created) >= ?1")
+        && let Ok(rows) = st.query_map([since_ms], |r| r.get::<_, Option<String>>(0))
+    {
+        for data in rows.flatten().flatten() {
+            acc.tool_part(data.as_bytes());
+        }
+    }
+    true
+}
+
+fn read_storage(ctx: &Ctx, storage: &Path, acc: &mut Acc) -> bool {
+    let mut files = util::walk(storage, 5, &|p: &Path| p.extension().is_some_and(|x| x == "json"));
+    files.retain(|f| ctx.in_window(f.mtime));
+    for f in files {
+        let kind = f.path.strip_prefix(storage).ok().and_then(|r| r.components().next()).map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
+        let Ok(b) = std::fs::read(&f.path) else { continue };
+        match kind.as_str() {
+            "session" => {
+                let v: serde_json::Value = serde_json::from_slice(&b).unwrap_or(serde_json::Value::Null);
+                let t = |k: &str| v.get("time").and_then(|x| x.get(k)).and_then(|x| x.as_f64()).map(|ms| ms / 1000.0);
+                let share = v.get("share").and_then(|x| x.get("url")).and_then(|x| x.as_str());
+                acc.session(t("created").or(Some(f.mtime)), t("updated"), share, None);
+            }
+            "part" => {
+                if memchr::memmem::find(&b, b"\"type\":\"tool\"").is_some() || memchr::memmem::find(&b, b"\"type\": \"tool\"").is_some() {
+                    acc.tool_part(&b);
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
 
 
 const APP: &str = "opencode";
@@ -11,72 +111,19 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
         return vec![Item::new(APP, "model", "not installed").detail(format!("checked {}", ctx.tilde(&base)))];
     }
     let db = base.join("opencode.db");
-    let Some(conn) = util::open_copy(ctx, &db) else {
-        return vec![Item::new(APP, "model", "Conversations with the model").detail("no readable opencode.db").from(ctx.tilde(&base))];
-    };
-    let since_ms = ctx.since.map(|s| (s * 1000.0) as i64).unwrap_or(0);
-    let mut sessions = 0u64;
-    let mut shared = 0u64;
-    let mut first: Option<f64> = None;
-    let mut last: Option<f64> = None;
-    let mut providers = BTreeSet::new();
-    if let Ok(mut st) = conn.prepare("SELECT time_created, time_updated, share_url, model FROM session_v2 WHERE COALESCE(time_updated, time_created) >= ?1") {
-        let rows = st.query_map([since_ms], |r| {
-            Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?))
-        });
-        if let Ok(rows) = rows {
-            for (created, updated, share, model) in rows.flatten() {
-                sessions += 1;
-                if share.is_some_and(|s| !s.is_empty()) {
-                    shared += 1;
-                }
-                if let Some(c) = created {
-                    let t = c as f64 / 1000.0;
-                    first = Some(first.map_or(t, |x: f64| x.min(t)));
-                }
-                if let Some(u) = updated.or(created) {
-                    let t = u as f64 / 1000.0;
-                    last = Some(last.map_or(t, |x: f64| x.max(t)));
-                }
-                if let Some(m) = model {
-                    let p = serde_json::from_str::<serde_json::Value>(&m)
-                        .ok()
-                        .and_then(|v| v.get("providerID").or_else(|| v.get("provider_id")).and_then(|x| x.as_str()).map(|s| s.to_string()))
-                        .or_else(|| m.split_once('/').map(|x| x.0.to_string()));
-                    if let Some(p) = p {
-                        providers.insert(p);
-                    }
-                }
-            }
-        }
+    let storage = base.join("storage");
+    let mut acc = Acc::default();
+    let from_db = read_db(ctx, &db, &mut acc);
+    let from_storage = storage.is_dir() && read_storage(ctx, &storage, &mut acc);
+    if !from_db && !from_storage {
+        return vec![Item::new(APP, "model", "Conversations with the model").detail("no readable opencode.db or storage folder").from(ctx.tilde(&base))];
     }
-    let mut outputs = 0u64;
-    let mut seen = HashSet::new();
-    let mut secrets = Secrets::default();
-    if let Ok(mut st) = conn.prepare("SELECT data FROM session_part WHERE type = 'tool' AND COALESCE(time_updated, time_created) >= ?1") {
-        if let Ok(rows) = st.query_map([since_ms], |r| r.get::<_, Option<String>>(0)) {
-            for data in rows.flatten().flatten() {
-                let b = data.as_bytes();
-                let Some(state) = json::get(b, 0, b"state") else { continue };
-                let mut texts = Vec::new();
-                for key in [&b"output"[..], b"content"] {
-                    if let Some(sp) = json::get(&b[..state.1], state.0, key) {
-                        json::texts(b, sp, &mut texts);
-                    }
-                }
-                for t in texts {
-                    if seen.insert(util::fxhash(t.as_bytes())) {
-                        outputs += 1;
-                        secrets.scan(&t, 0);
-                    }
-                }
-            }
-        }
-    }
+    let where_from = if from_db { ctx.tilde(&db) } else { ctx.tilde(&storage) };
+    let Acc { sessions, shared, first, last, providers, outputs, secrets, .. } = acc;
     let to = if providers.is_empty() { "your model provider".to_string() } else { format!("your model providers ({})", providers.into_iter().collect::<Vec<_>>().join(", ")) };
     let mut out = Vec::new();
     if sessions == 0 {
-        out.push(Item::new(APP, "model", "Conversations with the model").detail(format!("no sessions, {}", ctx.window_words())).from(ctx.tilde(&db)));
+        out.push(Item::new(APP, "model", "Conversations with the model").detail(format!("no sessions, {}", ctx.window_words())).from(where_from.clone()));
     } else {
         out.push(
             Item::new(APP, "model", "Prompts, code and tool output sent to the model (what you asked for)")
@@ -86,17 +133,17 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
                 .seen(first, last)
                 .detail(format!("{}, {}", plural(sessions, "session", "sessions"), plural(outputs, "tool output", "tool outputs")))
                 .to(to.clone())
-                .from(ctx.tilde(&db)),
+                .from(where_from.clone()),
         );
     }
     if secrets.unique() > 0 {
         out.push(
-            Item::new(APP, "secret", format!("{} that look like keys went to {to} inside tool output", plural(secrets.unique(), "string", "strings")))
+            Item::new(APP, "secret", format!("{} went to {to} inside tool output", plural(secrets.unique(), "string that looks like a key", "strings that look like keys")))
                 .found(secrets.max_severity().max(2))
                 .count(secrets.unique())
                 .detail(format!("{}; in {}", secrets.labels(), plural(secrets.texts_with, "tool output", "tool outputs")))
                 .to(to.clone())
-                .from(ctx.tilde(&db)),
+                .from(where_from.clone()),
         );
     } else {
         out.push(Item::new(APP, "secret", "Key-like strings in tool output").detail(format!("none in {}", plural(outputs, "tool output", "tool outputs"))));
@@ -107,7 +154,7 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
                 .found(2)
                 .count(shared)
                 .to("opencode.ai share service")
-                .from(ctx.tilde(&db)),
+                .from(where_from.clone()),
         );
     } else {
         out.push(Item::new(APP, "file", "Sessions shared as public links").detail("none"));

@@ -1,4 +1,4 @@
-use crate::capture::{FlowRecord, RES_CAP};
+use crate::capture::{FlowRecord, REQ_CAP, RES_CAP};
 use crate::store::now;
 use crate::writer::Msg;
 use bytes::Bytes;
@@ -27,6 +27,20 @@ pub struct Tap {
 }
 
 pub type Gate = Arc<dyn Fn(std::net::SocketAddr, &str) -> bool + Send + Sync>;
+
+fn content_length(h: &hudsucker::hyper::HeaderMap) -> usize {
+    h.get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+async fn read_body(mut body: Body, expected: usize) -> Result<Bytes, hudsucker::Error> {
+    let mut buf = Vec::with_capacity(expected.min(REQ_CAP));
+    while let Some(frame) = body.frame().await {
+        if let Ok(data) = frame?.into_data() {
+            buf.extend_from_slice(&data);
+        }
+    }
+    Ok(Bytes::from(buf))
+}
 
 fn headers_vec(h: &hudsucker::hyper::HeaderMap) -> Vec<(String, String)> {
     h.iter()
@@ -63,8 +77,8 @@ impl HttpHandler for Tap {
             parts.headers.remove("sec-websocket-extensions");
         }
         let ts = now();
-        let bytes = match body.collect().await {
-            Ok(c) => c.to_bytes(),
+        let bytes = match read_body(body, content_length(&parts.headers)).await {
+            Ok(b) => b,
             Err(e) => {
                 return Response::builder()
                     .status(StatusCode::BAD_GATEWAY)

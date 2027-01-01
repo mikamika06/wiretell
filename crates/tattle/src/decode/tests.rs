@@ -485,3 +485,52 @@ fn chatgpt_classic_and_gemini_app_hosts() {
     let d = run("POST", "robinfrontend-pa.googleapis.com", "/$rpc/assistant.mobile.robin.notify.GeminiNotifyService/ExecuteRemoteTools", &[], Some("application/x-protobuf"), b"\x0a\x05tools");
     assert_eq!(d.event.as_deref(), Some("Gemini remote tools on this Mac"));
 }
+
+#[test]
+fn app_kind_for_own_working_traffic() {
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("GET", "ws.chatgpt.com", "/p7/ws/user/user-abc?verify=1-x", "notifications socket"),
+        ("GET", "chatgpt.com", "/backend-api/conversations?offset=0&limit=100", "conversation list"),
+        ("GET", "chatgpt.com", "/backend-api/celsius/ws/user", "notifications socket address"),
+        ("GET", "chatgpt.com", "/backend-api/amphora/notifications?limit=20", "notification inbox"),
+        ("GET", "chatgpt.com", "/backend-api/automations?filter=scheduled&limit=25", "scheduled tasks list"),
+        ("GET", "learn.chatgpt.com", "/docs/changelog/codex-app.json", "changelog"),
+        ("GET", "chatgpt.com", "/favicon.ico", "favicon"),
+        ("GET", "cdn.example.net", "/assets/font.woff2", "static asset"),
+        ("GET", "api.anthropic.com", "/api/claude_cli/bootstrap", "bootstrap"),
+        ("GET", "claude.ai", "/api/organizations/org-1/chat_conversations?limit=30", "conversation list"),
+        ("GET", "claude.ai", "/api/organizations/org-1/chat_conversations/c-1?tree=True", "conversation"),
+        ("GET", "claude.ai", "/api/organizations/org-1/projects", "app lists"),
+        ("GET", "bridge.claudeusercontent.com", "/v1/connect", "remote device bridge"),
+    ];
+    for (m, h, p, ev) in cases {
+        let d = run(m, h, p, &[], None, b"");
+        assert_eq!(d.kind, "app", "{h}{p}");
+        assert_eq!(d.event.as_deref(), Some(*ev), "{h}{p}");
+    }
+    let d = post("chatgpt.com", "/backend-api/notifications/subscription/register", r#"{"token":"00112233445566778899aabbccddeeff","platform":"apns"}"#);
+    assert_eq!(d.kind, "app");
+    let d = post("gemini.google.com", "/$rpc/google.internal.robin.RobinService/ListConversations", "[]");
+    assert_eq!(d.kind, "app");
+    let d = post("gemini.google.com", "/$rpc/google.internal.notifyservice.NotifyService/RegisterDevice", "[]");
+    assert_eq!(d.kind, "app");
+    let d = post("claude.ai", "/api/organizations/org-1/chat_conversations", r#"{"uuid":"c-1","name":"","model":"claude-test-1"}"#);
+    assert_eq!(d.kind, "app");
+    assert_eq!(summary(&d), "new conversation · claude-test-1");
+}
+
+#[test]
+fn trackers_and_pixels_stay_telemetry() {
+    let d = run("GET", "cdn.example.net", "/collect/pixel.png?uid=42", &[], None, b"");
+    assert_eq!(d.kind, "telemetry");
+    let d = run("GET", "o1.ingest.sentry.io", "/static/logo.png", &[], None, b"");
+    assert_eq!(d.kind, "telemetry");
+}
+
+#[test]
+fn chrome_ai_mode_check_is_named() {
+    let d = run("GET", "www.google.com", "/async/folae?async=_fmt:pb&udm=50&client_locale=en-GB&client_country=zz", &[], None, b"");
+    assert_eq!(d.kind, "other");
+    assert_eq!(d.vendor, "google");
+    assert_eq!(summary(&d), "Chrome AI Mode check · locale en-GB · country zz");
+}

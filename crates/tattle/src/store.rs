@@ -97,7 +97,32 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.execute_batch(SCHEMA)?;
+    add_column(&conn, "sessions", "optout", "TEXT")?;
     Ok(conn)
+}
+
+fn add_column(conn: &Connection, table: &str, col: &str, ty: &str) -> Result<()> {
+    let has: bool = conn
+        .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))?
+        .exists([col])?;
+    if !has {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}"))?;
+    }
+    Ok(())
+}
+
+pub fn set_optout(conn: &Connection, sid: i64, switches: &[String]) -> Result<()> {
+    let v = serde_json::to_string(switches)?;
+    conn.execute("UPDATE sessions SET optout = ?1 WHERE id = ?2", rusqlite::params![v, sid])?;
+    Ok(())
+}
+
+pub fn optout(conn: &Connection, sid: i64) -> Vec<String> {
+    conn.query_row("SELECT optout FROM sessions WHERE id = ?1", [sid], |r| r.get::<_, Option<String>>(0))
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
 }
 
 pub fn open_ro(path: &Path) -> Result<Connection> {
