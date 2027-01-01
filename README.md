@@ -8,19 +8,41 @@ See what the AI apps on your computer send: which server, how much, and what is 
 
 This reads only files that are already on your disk: app caches, logs and local session files. It installs no certificate, starts no proxy and opens no network connection. It answers yes or no for each app, in a few seconds.
 
-SCAN_SAMPLE
+On my Mac on 1 January 2027 (shortened):
 
-The model request is what you asked for. It carries your prompt and the files the agent read, because that is how these tools work. wiretell shows it in grey. Everything else is red: analytics, telemetry, feature flags, third-party hosts, device IDs. Secrets are red wherever they appear.
+```
+wiretell scan · read-only, no network, no certificate · 4.5 s
+
+Did your AI apps send anything you didn't ask for? Yes
+
+Claude.app
+  ● Sift fraud beacon with your account id · 4 · 1 Jan 2027
+    4 of 4 carried your account UUID; each also carries ~75 device fingerprint fields · to Sift Science (s-cdn.anthropic.com)
+ChatGPT.app (Codex)
+  ● Code-diff upload switch was on in the app's cached flags (Statsig gate 586515394) · 2 Sep 2026
+  checked, nothing found: Code diffs staged or sent for upload
+Claude Code
+  ● Read 2 secret-looking files and sent the contents to Anthropic
+    .env ×2; 3 reads · to Anthropic (api.anthropic.com)
+  ● Analytics: on (default)
+  ○ Prompts, code and files sent to the model (what you asked for) · 179,399
+gemini CLI
+  ● Usage statistics: on (default)
+  checked, nothing found: Conversations with the model
+```
+
+The model request is what you asked for. It carries your prompt and the files the agent read, because that is how these tools work. wiretell shows it in grey. What the app sends on its own is red: analytics, telemetry, third-party hosts, device IDs. Loading its settings and checking for updates stays plain. Secrets are red wherever they appear.
 
 OWNER: 3-4 sentences in your own words, true facts only (what you use every day, what you wanted to see, what you saw in your first week: measured numbers or nothing).
 
 ## Watch it live
 
     wiretell run claude           # any CLI agent: claude, codex, gemini, opencode
+    wiretell run --off claude     # the same with every documented analytics switch off: did it hold?
     wiretell open ChatGPT         # desktop apps: ChatGPT, Claude, Gemini
     wiretell undo                 # removes everything wiretell changed
 
-When the agent exits you get one screen: requests you asked for (grey), requests you didn't (red), which files from your folder went out, lines that look like keys (masked), and your identifiers. `wiretell log`, `wiretell show <id>` and `wiretell report` show every request decoded, with the JSON, protobuf, gzip and zstd unpacked.
+When the agent exits you get one screen: requests you asked for (grey), requests you didn't (red) and who received them (Sift behind `s-cdn.anthropic.com`, Statsig and Datadog behind `chatgpt.com`), which files from your folder went out, lines that look like keys (masked), your identifiers, and with `--off`, whether anything was still sent after you turned analytics off. `wiretell log`, `wiretell show <id>` and `wiretell report` show every request decoded, with the JSON, protobuf, gzip and zstd unpacked.
 
 ## The root certificate
 
