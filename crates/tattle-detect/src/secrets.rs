@@ -489,15 +489,6 @@ enum SecretKind {
 }
 
 impl SecretKind {
-    fn label(self) -> &'static str {
-        match self {
-            SecretKind::Password => "Password",
-            SecretKind::Secret => "Secret",
-            SecretKind::Token => "Token",
-            SecretKind::Key => "Key",
-            SecretKind::Credential => "Credentials",
-        }
-    }
     fn slug(self) -> &'static str {
         match self {
             SecretKind::Password => "password",
@@ -578,7 +569,7 @@ fn scan_assignments(text: &str, out: &mut Vec<Cand>) {
             }
             None => (
                 format!("generic-{}", kind.slug()),
-                format!("{} in {}", kind.label(), shown.trim_start_matches(['.', '_', '-'])),
+                field_label(shown.trim_start_matches(['.', '_', '-'])),
                 2,
                 PRIO_GENERIC,
             ),
@@ -595,6 +586,11 @@ fn scan_assignments(text: &str, out: &mut Vec<Cand>) {
             value: value.to_string(),
         });
     }
+}
+
+fn field_label(name: &str) -> String {
+    let article = if name.chars().next().is_some_and(|c| "aeiouAEIOU".contains(c)) { "an" } else { "a" };
+    format!("value of {article} `{name}` field")
 }
 
 fn value_after(b: &[u8], ne: usize) -> Option<(usize, usize)> {

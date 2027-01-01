@@ -53,11 +53,59 @@ pub fn statsig_gate(entries: &[(Vec<u8>, Vec<u8>)], gate: &str) -> Option<Gate> 
     best
 }
 
+pub fn gate_in_body(body: &[u8], gate: &str) -> Option<bool> {
+    for start in memmem::find_iter(body, gate.as_bytes()) {
+        let end = start + gate.len();
+        if start > 0 && body[start - 1].is_ascii_digit() || body.get(end).is_some_and(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let window: Vec<u8> = body[end..body.len().min(end + 4096)].iter().copied().filter(|&c| c != b'\\').collect();
+        let Some(v) = memmem::find(&window, b"\"value\":") else { continue };
+        if memmem::find_iter(&window[..v], b"\"id_type\"").count() > 1 || memmem::find(&window[..v], b"}}").is_some() {
+            continue;
+        }
+        let rest = &window[v + 8..];
+        let rest = &rest[rest.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(0)..];
+        if rest.starts_with(b"true") {
+            return Some(true);
+        }
+        if rest.starts_with(b"false") {
+            return Some(false);
+        }
+    }
+    None
+}
+
+pub fn live_gate(ctx: &Ctx, gate: &str) -> Option<(f64, bool)> {
+    let db = ctx.db.as_ref()?;
+    if !db.is_file() {
+        return None;
+    }
+    let conn = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+    let mut st = conn
+        .prepare("SELECT ts, res_body FROM flows WHERE path LIKE '%/wham/statsig/bootstrap%' AND res_body IS NOT NULL AND instr(CAST(res_body AS BLOB), CAST(?1 AS BLOB)) > 0 ORDER BY ts DESC LIMIT 20")
+        .ok()?;
+    let rows = st.query_map([gate], |r| Ok((r.get::<_, f64>(0)?, r.get::<_, Vec<u8>>(1)?))).ok()?;
+    rows.flatten().find_map(|(ts, body)| gate_in_body(&body, gate).map(|v| (ts, v)))
+}
+
 fn gate(ctx: &Ctx, base: &Path) -> Item {
     let dir = base.join("Default/Local Storage/leveldb");
     let title = format!("Code-diff upload switch (Statsig gate {DIFF_GATE})");
     let entries = leveldb::read_dir(&dir);
-    match statsig_gate(&entries, DIFF_GATE) {
+    let live = match live_gate(ctx, DIFF_GATE) {
+        Some((ts, v)) => format!(" · live value recorded by wiretell on {}: {}", util::fmt_range(Some(ts), None), if v { "on" } else { "off" }),
+        None => " · run `wiretell open ChatGPT` to see today's value".to_string(),
+    };
+    let mut item = gate_row(ctx, &dir, &title, &entries);
+    item.detail = Some(format!("{}{live}", item.detail.unwrap_or_default()));
+    item
+}
+
+fn gate_row(ctx: &Ctx, dir: &Path, title: &str, entries: &[(Vec<u8>, Vec<u8>)]) -> Item {
+    let dir = dir.to_path_buf();
+    let title = title.to_string();
+    match statsig_gate(entries, DIFF_GATE) {
         Some(Gate { value: Some(true), received, rule }) => {
             let when = received.map(|r| format!("cached {}", util::fmt_range(Some(r), None))).unwrap_or_else(|| "cached".to_string());
             let rule = rule.map(|r| format!(", rule \"{r}\"")).unwrap_or_default();
@@ -110,6 +158,9 @@ fn diffs(ctx: &Ctx, logs: &[(PathBuf, Vec<u8>)]) -> Item {
     }
     if secrets.unique() > 0 {
         parts.push(format!("{} inside: {}", plural(secrets.unique(), "key-like string", "key-like strings"), secrets.labels()));
+    }
+    if let Some(n) = secrets.own_note() {
+        parts.push(n);
     }
     if event_lines > 0 {
         parts.push(format!("{} in the app logs", plural(event_lines, "diff-upload log line", "diff-upload log lines")));

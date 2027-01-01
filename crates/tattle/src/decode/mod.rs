@@ -1,4 +1,5 @@
 mod anthropic;
+pub mod bridge;
 mod cursor;
 mod events;
 mod google;
@@ -211,6 +212,7 @@ pub fn decode(inp: &Input) -> Decoded {
         .or_else(|| misc_label(inp.host, path));
     let specific = sift::decode(inp)
         .or_else(|| cursor::decode(inp))
+        .or_else(|| bridge::decode(inp, json.as_ref()))
         .or_else(|| anthropic::decode(inp, json.as_ref()))
         .or_else(|| openai::decode(inp, json.as_ref()))
         .or_else(|| google::decode(inp, json.as_ref()))

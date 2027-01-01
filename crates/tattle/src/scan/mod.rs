@@ -111,11 +111,16 @@ pub struct Ctx {
     pub tmp: PathBuf,
     pub copies: AtomicUsize,
     pub progress: Progress,
+    pub apps: Vec<PathBuf>,
+    pub path: Vec<PathBuf>,
+    pub db: Option<PathBuf>,
 }
 
 impl Ctx {
     pub fn new(home: PathBuf, since: Option<f64>, show_titles: bool, tmp: PathBuf) -> Ctx {
-        Ctx { home, since, show_titles, tmp, copies: AtomicUsize::new(0), progress: Progress::default() }
+        let apps = vec![home.join("Applications")];
+        let path = vec![home.join("bin")];
+        Ctx { home, since, show_titles, tmp, copies: AtomicUsize::new(0), progress: Progress::default(), apps, path, db: None }
     }
     pub fn p(&self, rel: &str) -> PathBuf {
         self.home.join(rel)
@@ -188,13 +193,67 @@ pub fn answer(items: &[Item]) -> bool {
     items.iter().any(|i| i.not_asked_hit())
 }
 
+fn short_name(app: &str) -> &str {
+    app.strip_suffix(" (Codex)").unwrap_or(app)
+}
+
+pub fn apps_sent(items: &[Item]) -> Vec<&'static str> {
+    APPS.iter().filter(|(id, _)| items.iter().any(|i| i.app_id == *id && i.not_asked_hit())).map(|(_, name)| *name).collect()
+}
+
+pub fn key_like(items: &[Item]) -> u64 {
+    items.iter().filter(|i| i.found && i.kind == "secret").filter_map(|i| i.count).sum()
+}
+
+pub fn answer_line(items: &[Item]) -> (bool, String) {
+    let sent = apps_sent(items);
+    if sent.is_empty() {
+        return (false, format!("No: nothing you didn't ask for was found in {} apps", APPS.len()));
+    }
+    let names: Vec<&str> = sent.iter().map(|n| short_name(n)).collect();
+    let mut line = format!(
+        "Yes: {} of {} apps sent things you didn't ask for ({})",
+        sent.len(),
+        APPS.len(),
+        names.join(", ")
+    );
+    let keys = key_like(items);
+    if keys > 0 {
+        line.push_str(&format!(" · {}", util::plural(keys, "key-like string", "key-like strings")));
+    }
+    (true, line)
+}
+
+pub fn versions(ctx: &Ctx) -> Vec<(&'static str, Option<String>)> {
+    APPS.iter()
+        .map(|(id, _)| {
+            let v = match *id {
+                "claude-desktop" => util::app_version(ctx, "Claude.app"),
+                "chatgpt" => util::app_version(ctx, "ChatGPT.app"),
+                "chatgpt-classic" => util::app_version(ctx, "ChatGPT Classic.app"),
+                "gemini-desktop" => util::app_version(ctx, "Gemini.app"),
+                "cursor" => util::app_version(ctx, "Cursor.app"),
+                "claude-code" => util::claude_code_version(ctx),
+                "codex" => util::cli_version(ctx, "codex", &["@openai/codex"]),
+                "gemini-cli" => util::cli_version(ctx, "gemini", &["@google/gemini-cli"]),
+                "opencode" => util::cli_version(ctx, "opencode", &["@opencode/cli", "opencode-ai", "opencode"]),
+                _ => None,
+            };
+            (*id, v)
+        })
+        .collect()
+}
+
 pub fn run(opts: Opts) -> Result<i32> {
     let t0 = Instant::now();
     let started_at = store::now();
     let since = (!opts.all).then(|| started_at - opts.days as f64 * 86400.0);
     let tmp = std::env::temp_dir().join(format!("wiretell-scan-{}", std::process::id()));
     std::fs::create_dir_all(&tmp)?;
-    let ctx = Ctx::new(home::user_home(), since, opts.show_titles, tmp.clone());
+    let mut ctx = Ctx::new(home::user_home(), since, opts.show_titles, tmp.clone());
+    ctx.apps = vec![PathBuf::from("/Applications"), ctx.p("Applications")];
+    ctx.path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    ctx.db = Some(home::db());
     let done = AtomicBool::new(false);
     let items = std::thread::scope(|s| {
         let show = std::io::stderr().is_terminal();
@@ -223,14 +282,15 @@ pub fn run(opts: Opts) -> Result<i32> {
         done.store(true, Ordering::Relaxed);
         items
     });
+    let vers = versions(&ctx);
     let _ = std::fs::remove_dir_all(&tmp);
     let secs = t0.elapsed().as_secs_f64();
     let ended_at = store::now();
     let saved = save(&home::db(), started_at, ended_at, &items);
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&to_json(&items, secs, &ctx, opts.show_titles))?);
+        println!("{}", serde_json::to_string_pretty(&to_json(&items, secs, &ctx, opts.show_titles, &vers))?);
     } else {
-        print_human(&items, secs, &ctx);
+        print_human(&items, secs, &ctx, &vers);
     }
     if let Err(e) = saved {
         eprintln!("wiretell: scan not saved: {e:#}");
@@ -270,7 +330,7 @@ pub fn save(db: &Path, started_at: f64, ended_at: f64, items: &[Item]) -> Result
     Ok(id)
 }
 
-fn to_json(items: &[Item], secs: f64, ctx: &Ctx, show_titles: bool) -> Value {
+fn to_json(items: &[Item], secs: f64, ctx: &Ctx, show_titles: bool, vers: &[(&str, Option<String>)]) -> Value {
     let rows: Vec<Value> = items
         .iter()
         .map(|i| {
@@ -290,19 +350,21 @@ fn to_json(items: &[Item], secs: f64, ctx: &Ctx, show_titles: bool) -> Value {
         "seconds": (secs * 10.0).round() / 10.0,
         "window": ctx.window_words(),
         "sent_unasked": answer(items),
+        "answer": answer_line(items).1,
+        "apps_sent_unasked": apps_sent(items),
+        "key_like_strings": key_like(items),
+        "versions": vers.iter().filter_map(|(id, v)| v.as_ref().map(|v| (id.to_string(), json!(v)))).collect::<serde_json::Map<String, Value>>(),
         "items": rows,
     })
 }
 
-fn print_human(items: &[Item], secs: f64, ctx: &Ctx) {
+fn print_human(items: &[Item], secs: f64, ctx: &Ctx, vers: &[(&str, Option<String>)]) {
     let p = Paint::stdout();
     println!("wiretell scan · read-only, no network, no certificate · {secs:.1} s");
-    let yes = answer(items);
     println!();
-    println!(
-        "Did your AI apps send anything you didn't ask for? {}",
-        if yes { p.red("Yes") } else { p.bold("No, nothing found") }
-    );
+    let (yes, line) = answer_line(items);
+    let (head, rest) = line.split_once(':').unwrap_or((&line, ""));
+    println!("Did your AI apps send anything you didn't ask for? {}{rest}", if yes { p.red(head) } else { p.bold(head) });
     println!("{}", p.dim(&format!("Transcripts: {} (--days N, --all). Caches and logs: everything on disk.", ctx.window_words())));
     for (id, name) in APPS {
         let mine: Vec<&Item> = items.iter().filter(|i| i.app_id == *id).collect();
@@ -310,12 +372,15 @@ fn print_human(items: &[Item], secs: f64, ctx: &Ctx) {
             continue;
         }
         println!();
-        println!("{}", p.bold(name));
+        let ver = vers.iter().find(|v| v.0 == *id).and_then(|v| v.1.clone());
+        match ver {
+            Some(v) => println!("{} {}", p.bold(name), p.dim(&v)),
+            None => println!("{}", p.bold(name)),
+        }
         let mut found: Vec<&&Item> = mine.iter().filter(|i| i.found).collect();
-        found.sort_by_key(|i| (i.asked && i.kind != "secret", std::cmp::Reverse(i.severity)));
+        found.sort_by_key(|i| (!i.not_asked_hit(), std::cmp::Reverse(i.severity)));
         for i in found {
             let red = i.not_asked_hit();
-            let mark = if red { p.red("●") } else { p.grey("○") };
             let mut head = i.title.clone();
             let mut tail = Vec::new();
             if let Some(c) = i.count
@@ -330,7 +395,6 @@ fn print_human(items: &[Item], secs: f64, ctx: &Ctx) {
             if !tail.is_empty() {
                 head = format!("{head} · {}", tail.join(" · "));
             }
-            println!("  {mark} {}", if red { head } else { p.grey(&head) });
             let mut second = Vec::new();
             if let Some(d) = &i.detail {
                 second.push(d.clone());
@@ -338,8 +402,17 @@ fn print_human(items: &[Item], secs: f64, ctx: &Ctx) {
             if let Some(r) = &i.receiver {
                 second.push(format!("to {r}"));
             }
-            if !second.is_empty() {
-                println!("    {}", second.join(" · "));
+            let second = second.join(" · ");
+            if red {
+                println!("  {}", p.red(&format!("● {head}")));
+                if !second.is_empty() {
+                    println!("    {second}");
+                }
+            } else {
+                println!("  {}", p.grey(&format!("○ {head}")));
+                if !second.is_empty() {
+                    println!("    {}", p.grey(&second));
+                }
             }
             if ctx.show_titles {
                 for t in &i.titles {
@@ -350,12 +423,16 @@ fn print_human(items: &[Item], secs: f64, ctx: &Ctx) {
                 println!("    {}", p.dim(&format!("read from {e}")));
             }
         }
-        let clean: Vec<String> = mine.iter().filter(|i| !i.found).map(|i| match &i.detail {
-            Some(d) => format!("{} ({d})", i.title),
-            None => i.title.clone(),
-        }).collect();
+        let clean: Vec<String> = mine
+            .iter()
+            .filter(|i| !i.found)
+            .map(|i| match &i.detail {
+                Some(d) => format!("{} ({d})", i.title),
+                None => i.title.clone(),
+            })
+            .collect();
         if !clean.is_empty() {
-            println!("  {}", p.dim(&format!("checked, nothing found: {}", clean.join("; "))));
+            println!("  checked, nothing found: {}", clean.join("; "));
         }
     }
     println!();

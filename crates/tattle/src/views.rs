@@ -266,7 +266,7 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
         human_bytes(recv as u64),
         secs(s.started_at, s.ended_at)
     )?;
-    let yes = sp.unasked_n > 0 || sp.secrets > 0 || sp.tls > 0;
+    let yes = sp.unasked_n > 0 || sp.secrets > 0 || sp.tls > 0 || fa.iter().any(|f| f.kind == "capability");
     let mut why: Vec<String> = Vec::new();
     if sp.unasked_n > 0 {
         why.push(format!("{} ({}) to {}", plural(sp.unasked_n, "request", "requests"), human_bytes(sp.unasked_bytes as u64), plural(sp.unasked_hosts, "host", "hosts")));
@@ -274,6 +274,13 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
     if sp.secrets > 0 {
         let only_model = fa.iter().filter(|f| f.kind == "secret").all(|f| f.unasked_flows == 0);
         why.push(if only_model { format!("{} inside the model request", plural(sp.secrets, "secret", "secrets")) } else { plural(sp.secrets, "secret", "secrets") });
+    }
+    if let Some(f) = fa.iter().filter(|f| f.kind == "capability" && f.label.starts_with("offers")).max_by_key(|f| f.label.split_whitespace().find_map(|w| w.parse::<i64>().ok()).unwrap_or(0)) {
+        why.push(f.label.clone());
+    }
+    let called = fa.iter().filter(|f| f.kind == "capability" && f.label.starts_with("the cloud called")).count();
+    if called > 0 {
+        why.push(format!("the cloud called {} of them", called));
     }
     if sp.tls > 0 && sp.unasked_n == 0 {
         why.push(format!("{} it would not let wiretell read", plural(sp.tls, "connection", "connections")));
@@ -366,7 +373,9 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
     if secrets.len() > 10 {
         writeln!(out, "  {}", p.red(&format!("… {} more secrets", secrets.len() - 10)))?;
     }
-    let caps: Vec<&FindingAgg> = fa.iter().filter(|f| f.kind == "capability").collect();
+    let num = |l: &str| l.split_whitespace().find_map(|w| w.parse::<i64>().ok()).unwrap_or(0);
+    let top_offer = fa.iter().filter(|f| f.kind == "capability" && f.label.starts_with("offers")).max_by_key(|f| num(&f.label)).map(|f| f.label.clone());
+    let caps: Vec<&FindingAgg> = fa.iter().filter(|f| f.kind == "capability" && (!f.label.starts_with("offers") || Some(&f.label) == top_offer.as_ref())).collect();
     for f in caps.iter().take(6) {
         let d = if f.detail.chars().count() > 140 { format!("{}…", f.detail.chars().take(139).collect::<String>()) } else { f.detail.clone() };
         writeln!(out, "  {}", p.red(&format!("{}: {}", f.label, d)))?;

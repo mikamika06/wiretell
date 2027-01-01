@@ -165,7 +165,7 @@ fn generic_env_assignments() {
     assert_eq!(f[0].rule, "generic-password");
     assert_eq!(f[0].severity, 2);
     assert_eq!(&text[f[0].start.unwrap()..f[0].end.unwrap()], "Tr0ub4dor&3zq");
-    assert_eq!(f[0].label, "Password in DB_PASSWORD");
+    assert_eq!(f[0].label, "value of a `DB_PASSWORD` field");
 
     let mut r = Rng::new(17);
     let v = r.pick(ALNUM, 32);

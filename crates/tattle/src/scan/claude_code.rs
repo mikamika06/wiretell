@@ -267,12 +267,12 @@ fn conversations(ctx: &Ctx) -> Vec<Item> {
             Item::new(APP, "secret", format!("{} went to Anthropic inside what Claude Code read", plural(secrets.unique(), "string that looks like a key", "strings that look like keys")))
                 .found(secrets.max_severity().max(2))
                 .count(secrets.unique())
-                .detail(format!("{}; in {} across {}", secrets.labels(), plural(secrets.texts_with, "tool result", "tool results"), plural(srcs.len() as u64, "transcript", "transcripts")))
+                .detail(secrets.with_own(format!("{}; in {} across {}", secrets.labels(), plural(secrets.texts_with, "tool result", "tool results"), plural(srcs.len() as u64, "transcript", "transcripts"))))
                 .to("Anthropic (api.anthropic.com)")
                 .from(util::evidence(ctx, &srcs, 3)),
         );
     } else {
-        out.push(Item::new(APP, "secret", "Key-like strings in what it read").detail(format!("none in {}", plural(tool_results, "tool result", "tool results"))));
+        out.push(Item::new(APP, "secret", "Key-like strings in what it read").detail(secrets.with_own(format!("none in {}", plural(tool_results, "tool result", "tool results")))));
     }
     if reads.is_empty() {
         out.push(Item::new(APP, "file", ".env, key and credential files read").detail("none"));

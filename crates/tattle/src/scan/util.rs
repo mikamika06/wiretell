@@ -1,5 +1,5 @@
 use super::Ctx;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -166,25 +166,37 @@ pub struct Hit {
     pub sources: BTreeSet<usize>,
 }
 
+pub const OWN_TEST_MARKERS: &[&str] = &["T4ttl3Demo", "TattleDemo", "WiretellDemo", "EXAMPLE", "FAKE"];
+
+pub fn own_test_value(v: &str) -> bool {
+    OWN_TEST_MARKERS.iter().any(|m| v.contains(m))
+}
+
 #[derive(Default)]
 pub struct Secrets {
     pub hits: HashMap<u64, Hit>,
     pub texts_with: u64,
+    pub own: HashSet<u64>,
 }
 
 impl Secrets {
     pub fn scan(&mut self, text: &str, source: usize) {
         let found = wiretell_detect::scan_secrets(text);
-        if found.is_empty() {
-            return;
-        }
-        self.texts_with += 1;
+        let mut counted = false;
         for f in found {
             let value = match (f.start, f.end) {
                 (Some(a), Some(b)) => text.get(a..b).unwrap_or(&f.detail),
                 _ => &f.detail,
             };
             let h = fxhash(value.as_bytes());
+            if own_test_value(value) {
+                self.own.insert(h);
+                continue;
+            }
+            if !counted {
+                self.texts_with += 1;
+                counted = true;
+            }
             let hit = self.hits.entry(h).or_insert_with(|| Hit { label: f.label.clone(), severity: f.severity, count: 0, sources: BTreeSet::new() });
             hit.count += 1;
             hit.sources.insert(source);
@@ -193,6 +205,7 @@ impl Secrets {
 
     pub fn merge(&mut self, other: Secrets, remap: &dyn Fn(usize) -> usize) {
         self.texts_with += other.texts_with;
+        self.own.extend(other.own);
         for (h, o) in other.hits {
             let hit = self.hits.entry(h).or_insert_with(|| Hit { label: o.label.clone(), severity: o.severity, count: 0, sources: BTreeSet::new() });
             hit.count += o.count;
@@ -208,10 +221,24 @@ impl Secrets {
         self.hits.values().map(|h| h.severity).max().unwrap_or(0)
     }
 
+    pub fn own_note(&self) -> Option<String> {
+        (!self.own.is_empty()).then(|| format!("{} of wiretell's own test keys left out", num(self.own.len() as u64)))
+    }
+
+    pub fn with_own(&self, detail: String) -> String {
+        match self.own_note() {
+            Some(n) if detail.is_empty() => n,
+            Some(n) => format!("{detail}; {n}"),
+            None => detail,
+        }
+    }
+
     pub fn labels(&self) -> String {
         let mut by: HashMap<&str, u64> = HashMap::new();
         for h in self.hits.values() {
-            *by.entry(h.label.as_str()).or_default() += 1;
+            let l = h.label.as_str();
+            let short = l.strip_prefix("value of an ").or_else(|| l.strip_prefix("value of a ")).unwrap_or(l);
+            *by.entry(short).or_default() += 1;
         }
         let mut v: Vec<(&str, u64)> = by.into_iter().collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
@@ -235,9 +262,179 @@ pub fn evidence(ctx: &Ctx, paths: &[PathBuf], max: usize) -> String {
     v.join("; ")
 }
 
+fn be(s: &[u8]) -> u64 {
+    s.iter().fold(0u64, |a, &x| (a << 8) | x as u64)
+}
+
+fn bplist_len(b: &[u8], pos: usize) -> Option<(usize, usize)> {
+    let m = *b.get(pos)?;
+    let low = (m & 0x0f) as usize;
+    if low != 0x0f {
+        return Some((low, pos + 1));
+    }
+    let im = *b.get(pos + 1)?;
+    if im >> 4 != 1 {
+        return None;
+    }
+    let n = 1usize << (im & 0x0f);
+    Some((be(b.get(pos + 2..pos + 2 + n)?) as usize, pos + 2 + n))
+}
+
+fn bplist_str(b: &[u8], pos: usize) -> Option<String> {
+    let m = *b.get(pos)? >> 4;
+    let (len, start) = bplist_len(b, pos)?;
+    match m {
+        5 => Some(String::from_utf8_lossy(b.get(start..start + len)?).into_owned()),
+        6 => {
+            let raw = b.get(start..start + 2 * len)?;
+            let u: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            Some(String::from_utf16_lossy(&u))
+        }
+        _ => None,
+    }
+}
+
+fn bplist_string(b: &[u8], key: &str) -> Option<String> {
+    let t = b.get(b.len().checked_sub(32)?..)?;
+    let (osz, rsz) = (t[6] as usize, t[7] as usize);
+    let (num, top, table) = (be(&t[8..16]) as usize, be(&t[16..24]) as usize, be(&t[24..32]) as usize);
+    if osz == 0 || rsz == 0 || top >= num {
+        return None;
+    }
+    let off = |i: usize| -> Option<usize> {
+        let s = table + i * osz;
+        Some(be(b.get(s..s + osz)?) as usize)
+    };
+    let root = off(top)?;
+    if *b.get(root)? >> 4 != 0xd {
+        return None;
+    }
+    let (count, start) = bplist_len(b, root)?;
+    for k in 0..count {
+        let kr = be(b.get(start + k * rsz..start + (k + 1) * rsz)?) as usize;
+        if bplist_str(b, off(kr)?).as_deref() == Some(key) {
+            let vr = be(b.get(start + (count + k) * rsz..start + (count + k + 1) * rsz)?) as usize;
+            return bplist_str(b, off(vr)?);
+        }
+    }
+    None
+}
+
+pub fn plist_string(bytes: &[u8], key: &str) -> Option<String> {
+    if bytes.starts_with(b"bplist00") {
+        return bplist_string(bytes, key);
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let k = format!("<key>{key}</key>");
+    let rest = &text[text.find(&k)? + k.len()..];
+    let s = rest.find("<string>")? + 8;
+    if rest[..s].contains("<key>") {
+        return None;
+    }
+    let e = rest[s..].find("</string>")? + s;
+    Some(rest[s..e].trim().to_string())
+}
+
+pub fn app_version(ctx: &Ctx, bundle: &str) -> Option<String> {
+    ctx.apps.iter().find_map(|d| {
+        let b = std::fs::read(d.join(bundle).join("Contents/Info.plist")).ok()?;
+        plist_string(&b, "CFBundleShortVersionString")
+    })
+}
+
+fn looks_like_version(s: &str) -> bool {
+    s.contains('.') && s.chars().next().is_some_and(|c| c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+fn package_version(p: &Path, names: &[&str]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).ok()?).ok()?;
+    let name = v.get("name")?.as_str()?;
+    names.contains(&name).then(|| v.get("version")?.as_str().map(|s| s.to_string()))?
+}
+
+pub fn cli_version(ctx: &Ctx, bin: &str, pkgs: &[&str]) -> Option<String> {
+    for d in &ctx.path {
+        let p = d.join(bin);
+        if !p.exists() {
+            continue;
+        }
+        let Ok(real) = std::fs::canonicalize(&p) else { continue };
+        let comps: Vec<String> = real.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        if let Some(i) = comps.iter().position(|c| c == "Cellar")
+            && let Some(v) = comps.get(i + 2)
+            && looks_like_version(v)
+        {
+            return Some(v.clone());
+        }
+        let mut cur = real.parent();
+        for _ in 0..5 {
+            let Some(a) = cur else { break };
+            let mut cands = vec![a.join("package.json")];
+            for pkg in pkgs {
+                cands.push(a.join("lib/node_modules").join(pkg).join("package.json"));
+                cands.push(a.join("libexec/lib/node_modules").join(pkg).join("package.json"));
+            }
+            if let Some(v) = cands.iter().find_map(|c| package_version(c, pkgs)) {
+                return Some(v);
+            }
+            cur = a.parent();
+        }
+    }
+    None
+}
+
+pub fn claude_code_version(ctx: &Ctx) -> Option<String> {
+    if let Ok(t) = std::fs::read_link(ctx.p(".local/bin/claude"))
+        && let Some(n) = t.file_name().map(|n| n.to_string_lossy().into_owned())
+        && looks_like_version(&n)
+    {
+        return Some(n);
+    }
+    let mut vs: Vec<(f64, String)> = std::fs::read_dir(ctx.p(".local/share/claude/versions"))
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    looks_like_version(&n).then(|| (mtime(&e.path()).unwrap_or(0.0), n))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    vs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    vs.into_iter().next().map(|v| v.1).or_else(|| cli_version(ctx, "claude", &["@anthropic-ai/claude-code"]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_and_xml_plists() {
+        let key = b"CFBundleShortVersionString";
+        let val = b"1.2026.118";
+        let mut b = b"bplist00".to_vec();
+        let o0 = b.len();
+        b.extend_from_slice(&[0xd1, 1, 2]);
+        let o1 = b.len();
+        b.extend_from_slice(&[0x5f, 0x10, key.len() as u8]);
+        b.extend_from_slice(key);
+        let o2 = b.len();
+        b.push(0x50 | val.len() as u8);
+        b.extend_from_slice(val);
+        let table = b.len();
+        b.extend_from_slice(&[o0 as u8, o1 as u8, o2 as u8]);
+        b.extend_from_slice(&[0, 0, 0, 0, 0, 0, 1, 1]);
+        b.extend_from_slice(&3u64.to_be_bytes());
+        b.extend_from_slice(&0u64.to_be_bytes());
+        b.extend_from_slice(&(table as u64).to_be_bytes());
+        assert_eq!(plist_string(&b, "CFBundleShortVersionString").as_deref(), Some("1.2026.118"));
+        assert_eq!(plist_string(&b, "Other"), None);
+        let xml = b"<plist><dict><key>CFBundleName</key><string>X</string><key>CFBundleShortVersionString</key>\n<string>20.1.0</string></dict></plist>";
+        assert_eq!(plist_string(xml, "CFBundleShortVersionString").as_deref(), Some("20.1.0"));
+        assert!(own_test_value("sk_test_51TattleDemoFakeKey00"));
+        assert!(own_test_value("AKIAIOSFODNN7EXAMPLE"));
+        assert!(!own_test_value("AKIAQ7ZP3MX2KD9WLT4B"));
+    }
 
     #[test]
     fn names_and_numbers() {

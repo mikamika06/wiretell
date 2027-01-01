@@ -141,12 +141,12 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
             Item::new(APP, "secret", format!("{} went to {to} inside tool output", plural(secrets.unique(), "string that looks like a key", "strings that look like keys")))
                 .found(secrets.max_severity().max(2))
                 .count(secrets.unique())
-                .detail(format!("{}; in {}", secrets.labels(), plural(secrets.texts_with, "tool output", "tool outputs")))
+                .detail(secrets.with_own(format!("{}; in {}", secrets.labels(), plural(secrets.texts_with, "tool output", "tool outputs"))))
                 .to(to.clone())
                 .from(where_from.clone()),
         );
     } else {
-        out.push(Item::new(APP, "secret", "Key-like strings in tool output").detail(format!("none in {}", plural(outputs, "tool output", "tool outputs"))));
+        out.push(Item::new(APP, "secret", "Key-like strings in tool output").detail(secrets.with_own(format!("none in {}", plural(outputs, "tool output", "tool outputs")))));
     }
     if shared > 0 {
         out.push(

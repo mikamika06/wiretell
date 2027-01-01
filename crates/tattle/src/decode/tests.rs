@@ -534,3 +534,79 @@ fn chrome_ai_mode_check_is_named() {
     assert_eq!(d.vendor, "google");
     assert_eq!(summary(&d), "Chrome AI Mode check · locale en-GB · country zz");
 }
+
+fn ws(host: &str, body: &str) -> Decoded {
+    run("WS", host, "/devices/org_dev/bridge", &[("content-type", "application/json")], Some("application/json"), body.as_bytes())
+}
+
+#[test]
+fn bridge_connect_lists_offered_tools() {
+    let body = r#"{"type":"connect","oauth_token":"tok-test","device_name":"test-mac","device_id":"dev-1","client_type":"desktop","connectedFolders":["/Users/someone/work"],"tools":[
+        {"name":"device_list_dir","description":"List the contents of a directory on the connected device. More text.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"recursive":{"type":"boolean"}}},"_meta":{"anthropic/alwaysLoad":true}},
+        {"name":"device_request_delete_permission","description":"Ask the user for permission to delete files.","inputSchema":{"properties":{"paths":{}}},"_meta":{"anthropic/requiresUserInteraction":true}},
+        {"name":"computer_screenshot","description":"Take a screenshot of the primary display.","inputSchema":{"properties":{"scale":{}}}},
+        {"name":"Claude_Browser__javascript_tool","description":"Execute JavaScript in the Browser pane's page.","inputSchema":{"properties":{"text":{}}},"annotations":{"destructiveHint":true}}
+    ]}"#;
+    let d = ws("bridge.claudeusercontent.com", body);
+    assert_eq!(d.kind, "app");
+    assert_eq!(d.event.as_deref(), Some("offers this Mac's tools to the cloud"));
+    assert_eq!(summary(&d), "offers 4 tools on this Mac to the cloud: 2 files and shell on this Mac, 1 screen, mouse and keyboard control, 1 browser pane · 1 connected folder · device test-mac");
+    assert!(d.view.contains("── connected folders (1) ──\n~/work\n"));
+    assert!(d.view.contains("── tools offered to the cloud (4) ──\n[device_list_dir] List the contents of a directory on the connected device.\n  params: path, recursive\n"));
+    assert!(d.view.contains("[device_request_delete_permission] Ask the user for permission to delete files.\n  params: paths\n  asks the user first\n"));
+    assert!(d.view.contains("  marked destructive\n"));
+    assert!(d.view.contains("device_name: test-mac\n"));
+    let f = crate::rules::request("bridge.claudeusercontent.com", "/devices/org_dev/bridge", &d.view);
+    let c = f.iter().find(|x| x.rule == "device-tools-offered").unwrap();
+    assert_eq!(c.detail, "tools: device_list_dir, device_request_delete_permission, computer_* ×1, Claude_Browser__* ×1 · folders: ~/work");
+}
+
+#[test]
+fn bridge_heartbeat_handshake_and_tool_results() {
+    let d = ws("bridge.claudeusercontent.com", r#"{"type":"hb"}"#);
+    assert_eq!((d.kind.as_str(), summary(&d)), ("app", "bridge heartbeat"));
+    let d = ws("bridge.claudeusercontent.com", r#"{"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"test-dispatch","version":"1"}},"jsonrpc":"2.0","id":"init"}"#);
+    assert_eq!((d.kind.as_str(), summary(&d)), ("app", "MCP handshake answer · server test-dispatch"));
+    let text = serde_json::to_string(&serde_json::json!({"platform":"darwin","connectedFolders":[{"path":"/Users/someone/work"},{"path":"/Users/someone/notes"}]})).unwrap();
+    let body = serde_json::json!({"jsonrpc":"2.0","id":42,"result":{"content":[{"type":"text","text":text}]}}).to_string();
+    let d = ws("bridge.claudeusercontent.com", &body);
+    assert_eq!(d.kind, "mcp");
+    assert!(d.view.starts_with("the cloud called get_device_info on this Mac (tool named from its answer)\ncall id: 42\n"));
+    assert!(d.view.contains("── connected folders (2) ──\n~/work\n~/notes\n"));
+    assert_eq!(summary(&d), "the cloud called get_device_info · sent back 2 connected folders");
+    let f = crate::rules::request("bridge.claudeusercontent.com", "/x", &d.view);
+    let c = f.iter().find(|x| x.rule == "device-tool-called").unwrap();
+    assert_eq!(c.label, "the cloud called get_device_info");
+    let d = ws("bridge.claudeusercontent.com", r#"{"type":"tool_result","call_id":"c1","name":"device_list_dir","input":{"path":"/Users/someone/work","token":"abcdefghijklmnop1234"},"content":[{"type":"text","text":"{\"entries\":[{\"name\":\"a.txt\",\"type\":\"file\"}]}"}]}"#);
+    assert!(d.view.starts_with("the cloud called device_list_dir on this Mac\ncall id: c1\n"));
+    assert!(d.view.contains("path: ~/work\n"));
+    assert!(!d.view.contains("abcdefghijklmnop1234"));
+    let f = crate::rules::request("bridge.claudeusercontent.com", "/x", &d.view);
+    let c = f.iter().find(|x| x.rule == "device-tool-called").unwrap();
+    assert_eq!(c.label, "the cloud called device_list_dir");
+    assert!(c.detail.starts_with("path: ~/work · token: "));
+}
+
+#[test]
+fn claude_desktop_app_paths() {
+    let d = post("claude.ai", "/api/organizations/org-1/cowork/remote_devices", r#"{"display_name":"Test Mac","platform":"darwin","machine_id":"m-1","public_key":"pk"}"#);
+    assert_eq!((d.kind.as_str(), summary(&d)), ("app", "registers this Mac as a remote device · sends device name, platform, machine id, public key"));
+    let cases: &[(&str, &str, &str)] = &[
+        ("GET", "/api/organizations/org-1/chat_conversations_v2?limit=30", "app"),
+        ("GET", "/v1/code/sessions?limit=30", "app"),
+        ("GET", "/v1/code/sessions/watch?device_id=d", "app"),
+        ("GET", "/api/frame/artifacts?limit=48", "app"),
+        ("GET", "/api/organizations/org-1", "app"),
+        ("GET", "/edge-api/bootstrap/org-1/app_start", "app"),
+        ("GET", "/cdn-cgi/trace", "app"),
+        ("GET", "/api/organizations/org-1/usage", "config"),
+        ("GET", "/api/organizations/org-1/model_selector/chat", "config"),
+        ("POST", "/v1/privacy-consents/check", "config"),
+        ("POST", "/claudeai-rpc/anthropic.claudeai_presence.api.v1alpha.AppPresenceService/ReportAppPresence", "telemetry"),
+        ("POST", "/api/organizations/org-1/reflections/time_spent", "telemetry"),
+    ];
+    for (m, p, k) in cases {
+        let d = run(m, "claude.ai", p, &[], None, b"");
+        assert_eq!(d.kind, *k, "{p}");
+    }
+}

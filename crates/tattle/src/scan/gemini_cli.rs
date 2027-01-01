@@ -63,12 +63,12 @@ fn chats(ctx: &Ctx, dot: &Path) -> Vec<Item> {
             Item::new(APP, "secret", format!("{} went to Google inside chats", plural(secrets.unique(), "string that looks like a key", "strings that look like keys")))
                 .found(secrets.max_severity().max(2))
                 .count(secrets.unique())
-                .detail(secrets.labels())
+                .detail(secrets.with_own(secrets.labels()))
                 .to("Google")
                 .from(util::evidence(ctx, &srcs, 3)),
         );
     } else {
-        out.push(Item::new(APP, "secret", "Key-like strings in saved chats").detail("none"));
+        out.push(Item::new(APP, "secret", "Key-like strings in saved chats").detail(secrets.with_own("none".to_string())));
     }
     out
 }

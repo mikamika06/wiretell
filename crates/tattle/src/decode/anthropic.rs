@@ -97,6 +97,9 @@ pub fn label(host: &str, path: &str) -> Option<Label> {
     if p.ends_with("/api/account") || p.ends_with("/subscription_details") || p.ends_with("/usage") {
         return lab("config", "account and plan");
     }
+    if p.contains("/model_selector") {
+        return lab("config", "model picker");
+    }
     if p.contains("/experiences/") {
         return lab("config", "in-app announcements");
     }
