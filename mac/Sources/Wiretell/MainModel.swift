@@ -102,7 +102,7 @@ import Observation
     }
 
     var subtitle: String {
-        let bytes = visible.reduce(Int64(0)) { $0 + $1.reqWire }
+        let bytes = visible.filter { !$0.isOpaque }.reduce(Int64(0)) { $0 + $1.sent }
         let unasked = visible.filter { $0.intent == .notAsked }.count
         var parts = [Fmt.plural(visible.count, "request"), Fmt.size(bytes) + " sent"]
         if unasked > 0 && !onlyNotAsked { parts.append("\(unasked) not asked for") }

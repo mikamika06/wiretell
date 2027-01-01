@@ -55,20 +55,34 @@ enum TextRender {
         }
     }
 
-    static func mask(_ secret: String) -> String {
+    static func masks(_ kind: String) -> Bool {
+        kind == "secret" || kind == "signin"
+    }
+
+    static func fullyMasked(_ rule: String) -> Bool {
+        rule.contains("password") || rule.contains("basic-auth")
+    }
+
+    static func mask(_ secret: String, rule: String) -> String {
+        if fullyMasked(rule) { return "\u{2022}\u{2022}\u{2022}" }
         let core = SecretMask.mask(secret)
         return core.isEmpty ? "****" : core
     }
 
-    static func secretValues(_ d: FlowDetail) -> [String] {
+    static func secretValues(_ d: FlowDetail) -> [(value: String, rule: String, kind: String)] {
         let bytes = Array(d.view.utf8)
-        var out: [String] = []
-        for f in d.findings where f.kind == "secret" {
+        var out: [(value: String, rule: String, kind: String)] = []
+        for f in d.findings where masks(f.kind) {
             guard let s = f.start, let e = f.end, s >= 0, e <= bytes.count, s < e else { continue }
             let v = String(decoding: bytes[s..<e], as: UTF8.self)
-            if !v.isEmpty && !out.contains(v) { out.append(v) }
+            if let i = out.firstIndex(where: { $0.value == v }) {
+                if fullyMasked(f.rule) { out[i].rule = f.rule }
+                if f.kind == "secret" { out[i].kind = "secret" }
+            } else if !v.isEmpty {
+                out.append((v, f.rule, f.kind))
+            }
         }
-        return out.sorted { $0.count > $1.count }
+        return out.sorted { $0.value.count > $1.value.count }
     }
 
     static func sent(_ d: FlowDetail, reveal: Bool, full: Bool) -> RenderedText {
@@ -106,13 +120,16 @@ enum TextRender {
         }
 
         var masked: [Range<Int>] = []
+        var maskRule: [Int: String] = [:]
         if !reveal {
-            let secretSpans = spans.filter { $0.finding.kind == "secret" && $0.end > $0.start }.sorted { $0.start < $1.start }
+            let secretSpans = spans.filter { masks($0.finding.kind) && $0.end > $0.start }.sorted { $0.start < $1.start }
             for s in secretSpans {
                 if let last = masked.last, s.start < last.upperBound {
                     masked[masked.count - 1] = last.lowerBound..<max(last.upperBound, s.end)
+                    if fullyMasked(s.finding.rule) { maskRule[last.lowerBound] = s.finding.rule }
                 } else {
                     masked.append(s.start..<s.end)
+                    maskRule[s.start] = s.finding.rule
                 }
             }
         }
@@ -131,7 +148,7 @@ enum TextRender {
             let next = sorted[i + 1]
             var chunk = String(decoding: bytes[p..<next], as: UTF8.self)
             if masked.contains(where: { $0.lowerBound == p && $0.upperBound == next }) {
-                chunk = mask(chunk)
+                chunk = mask(chunk, rule: maskRule[p] ?? "")
             }
             out.append(NSAttributedString(string: chunk, attributes: attrs))
             utf16 += (chunk as NSString).length
@@ -144,7 +161,7 @@ enum TextRender {
         }
 
         var ranges: [Int64: NSRange] = [:]
-        let order: [String: Int] = ["identifier": 0, "file": 1, "diff": 1, "secret": 2]
+        let order: [String: Int] = ["capability": -1, "identifier": 0, "file": 1, "diff": 1, "signin": 2, "secret": 3]
         for s in spans.sorted(by: { (order[$0.finding.kind] ?? 0) < (order[$1.finding.kind] ?? 0) }) {
             let a = mapped(s.start)
             let b = mapped(s.end)
@@ -155,6 +172,8 @@ enum TextRender {
             if s.finding.kind == "secret" {
                 out.addAttribute(.foregroundColor, value: NSColor.systemRed, range: r)
                 out.addAttribute(.font, value: boldFont, range: r)
+            } else if s.finding.kind == "signin" {
+                out.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: r)
             }
         }
 
@@ -228,18 +247,20 @@ enum TextRender {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    static func highlightSecrets(in out: NSMutableAttributedString, secrets: [String], reveal: Bool, from start: Int) {
+    static func highlightSecrets(in out: NSMutableAttributedString, secrets: [(value: String, rule: String, kind: String)], reveal: Bool, from start: Int) {
         guard !secrets.isEmpty else { return }
-        let bg = Palette.findingBackground("secret")
-        for secret in secrets {
-            let replacement = reveal ? secret : mask(secret)
+        for (secret, rule, kind) in secrets {
+            let attrs: [NSAttributedString.Key: Any] = kind == "signin"
+                ? [.backgroundColor: Palette.findingBackground("signin"), .foregroundColor: NSColor.secondaryLabelColor, .font: font]
+                : [.backgroundColor: Palette.findingBackground("secret"), .foregroundColor: NSColor.systemRed, .font: boldFont]
+            let replacement = reveal ? secret : mask(secret, rule: rule)
             var search = NSRange(location: start, length: out.length - start)
             while true {
                 let r = (out.string as NSString).range(of: secret, options: [.literal], range: search)
                 if r.location == NSNotFound { break }
                 out.replaceCharacters(in: r, with: replacement)
                 let nr = NSRange(location: r.location, length: (replacement as NSString).length)
-                out.addAttributes([.backgroundColor: bg, .foregroundColor: NSColor.systemRed, .font: boldFont], range: nr)
+                out.addAttributes(attrs, range: nr)
                 let next = NSMaxRange(nr)
                 search = NSRange(location: next, length: out.length - next)
             }

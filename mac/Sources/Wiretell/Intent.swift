@@ -6,16 +6,17 @@ enum Intent: Int {
     case notAsked = 2
 
     static let askedKinds: Set<String> = ["model", "mcp", "files", "auth"]
+    static let neutralKinds: Set<String> = ["config", "update", "passthrough", "app"]
     static let firstParty: Set<String> = ["anthropic", "openai", "google", "opencode"]
 
     static func of(kind: String) -> Intent {
         if askedKinds.contains(kind) { return .asked }
-        if kind == "update" || kind == "passthrough" { return .neutral }
+        if neutralKinds.contains(kind) { return .neutral }
         return .notAsked
     }
 
     static func sql(_ t: String) -> String {
-        "(CASE WHEN \(t).kind IN ('model', 'mcp', 'files', 'auth') THEN 0 WHEN \(t).kind IN ('update', 'passthrough') THEN 1 ELSE 2 END)"
+        "(CASE WHEN \(t).kind IN ('model', 'mcp', 'files', 'auth') THEN 0 WHEN \(t).kind IN ('config', 'update', 'passthrough', 'app') THEN 1 ELSE 2 END)"
     }
 
     var color: Color {
@@ -47,7 +48,8 @@ enum Intent: Int {
         let thirdParty = !firstParty.contains(vendor)
         switch kind {
         case "telemetry": return thirdParty ? vendorName(vendor) : "telemetry"
-        case "config": return thirdParty ? vendorName(vendor) : "flags"
+        case "config": return "flags"
+        case "app": return "app traffic"
         case "tls_fail": return "refused certificate"
         case "update": return "updates"
         case "passthrough": return "unread hosts"
@@ -65,7 +67,8 @@ enum Intent: Int {
         case "update": return "Expected: update check"
         case "passthrough": return "Expected: not an AI vendor\u{2019}s domain, passed through unread"
         case "telemetry": return "No: telemetry" + (thirdParty ? " to \(vendorName(vendor))" : "")
-        case "config": return "No: feature flags" + (thirdParty ? " from \(vendorName(vendor))" : "")
+        case "config": return "Expected: app settings and feature flags" + (thirdParty ? " from \(vendorName(vendor))" : "")
+        case "app": return "Expected: the app\u{2019}s own traffic"
         case "tls_fail": return "No: refused Wiretell\u{2019}s certificate, content not visible"
         default: return "No: " + (thirdParty ? "call to \(vendorName(vendor))" : "other call")
         }
@@ -89,6 +92,7 @@ struct IntentDot: View {
 struct FindingBadge: View {
     let secrets: Int
     let files: Int
+    var tools = 0
     var notAsked = false
     var compact = false
 
@@ -99,16 +103,22 @@ struct FindingBadge: View {
             Group {
                 if secrets > 0 {
                     Text(Fmt.plural(secrets, "secret")).foregroundStyle(Color.red)
+                } else if tools > 0 {
+                    Text("Mac tools").foregroundStyle(Color.red)
                 } else if files > 0 {
                     Text(Fmt.plural(files, "file")).foregroundStyle(fileColor)
                 }
             }
             .lineLimit(1)
-            .help([secrets > 0 ? Fmt.plural(secrets, "secret") : nil, files > 0 ? Fmt.plural(files, "file") : nil].compactMap { $0 }.joined(separator: ", "))
+            .help([secrets > 0 ? Fmt.plural(secrets, "secret") : nil, tools > 0 ? "offers or runs tools on this Mac" : nil,
+                   files > 0 ? Fmt.plural(files, "file") : nil].compactMap { $0 }.joined(separator: ", "))
         } else {
             HStack(spacing: 6) {
                 if secrets > 0 {
                     Text(Fmt.plural(secrets, "secret")).foregroundStyle(Color.red)
+                }
+                if tools > 0 {
+                    Text("Mac tools").foregroundStyle(Color.red)
                 }
                 if files > 0 {
                     Text(Fmt.plural(files, "file")).foregroundStyle(fileColor)

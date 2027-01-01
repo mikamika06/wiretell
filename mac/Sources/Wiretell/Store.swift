@@ -22,6 +22,7 @@ enum DBStatus: Equatable {
     var messageIsError = false
     var focusRequest: FocusRequest?
     var focusToken = 0
+    var scanning = false
 
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var inFlight = false
@@ -160,7 +161,7 @@ enum DBStatus: Equatable {
 
     func watch(_ target: WatchTarget) {
         show("Starting \(target.rawValue) through Wiretell\u{2026}", error: false)
-        CLI.run(["open", target.rawValue]) { outcome in
+        CLI.run(["open", target.rawValue], environment: cliEnvironment) { outcome in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     if outcome.ok {
@@ -168,6 +169,32 @@ enum DBStatus: Equatable {
                     } else {
                         Store.shared?.show(outcome.message.isEmpty ? "Could not start \(target.rawValue)." : outcome.message, error: true)
                     }
+                }
+            }
+        }
+    }
+
+    var cliEnvironment: [String: String] {
+        let url = URL(fileURLWithPath: path)
+        guard url.lastPathComponent == "flows.db" else { return [:] }
+        return ["WIRETELL_HOME": url.deletingLastPathComponent().path]
+    }
+
+    func scan() {
+        guard !scanning else { return }
+        scanning = true
+        show("Reading local caches and logs\u{2026}", error: false)
+        CLI.run(["scan"], environment: cliEnvironment) { outcome in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let store = Store.shared else { return }
+                    store.scanning = false
+                    if outcome.ok {
+                        store.show("Scan finished. Wiretell only read files on this Mac.", error: false)
+                    } else {
+                        store.show(outcome.message.isEmpty ? "The scan failed." : outcome.message, error: true)
+                    }
+                    store.loadNow()
                 }
             }
         }
@@ -182,7 +209,7 @@ enum DBStatus: Equatable {
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         show("Undoing changes\u{2026}", error: false)
-        CLI.run(["undo"]) { outcome in
+        CLI.run(["undo"], environment: cliEnvironment) { outcome in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     Store.shared?.show(outcome.ok ? (outcome.message.isEmpty ? "All changes were undone." : outcome.message)

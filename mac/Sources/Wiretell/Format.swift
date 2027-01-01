@@ -50,6 +50,35 @@ enum Fmt {
         return numericDay.string(from: date) + " " + shortClock.string(from: date)
     }
 
+    static func number(_ n: Int64) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.groupingSeparator = ","
+        f.usesGroupingSeparator = true
+        return f.string(from: NSNumber(value: n)) ?? String(n)
+    }
+
+    static func dayRange(_ first: Double?, _ last: Double?, short: Bool = false) -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_GB")
+        func f(_ d: Date, year: Bool) -> String {
+            fmt.dateFormat = year && !short ? "d MMM yyyy" : "d MMM"
+            return fmt.string(from: d)
+        }
+        guard let a0 = first ?? last else { return "" }
+        let b0 = last ?? first ?? a0
+        let a = Date(timeIntervalSince1970: min(a0, b0))
+        let b = Date(timeIntervalSince1970: max(a0, b0))
+        let cal = Calendar.current
+        if cal.isDate(a, inSameDayAs: b) { return f(b, year: true) }
+        if short && cal.component(.month, from: a) == cal.component(.month, from: b) && cal.component(.year, from: a) == cal.component(.year, from: b) {
+            fmt.dateFormat = "d"
+            return fmt.string(from: a) + "\u{2013}" + f(b, year: false)
+        }
+        if cal.component(.year, from: a) == cal.component(.year, from: b) { return f(a, year: false) + " \u{2013} " + f(b, year: true) }
+        return f(a, year: true) + " \u{2013} " + f(b, year: true)
+    }
+
     static func dayTime(_ ts: Double, now: Double) -> String {
         let date = Date(timeIntervalSince1970: ts)
         let cal = Calendar.current
@@ -112,26 +141,19 @@ enum Palette {
     }
 
     static func finding(_ kind: String, notAsked: Bool = false) -> Color {
-        if notAsked { return .red }
-        switch kind {
-        case "secret": return .red
-        case "file", "diff": return .orange
-        case "identifier": return .purple
-        default: return .secondary
-        }
+        if kind == "signin" { return Color.secondary.opacity(0.7) }
+        if notAsked || kind == "secret" || kind == "capability" { return .red }
+        return Color.secondary.opacity(kind == "identifier" ? 0.45 : 0.7)
     }
 
     static func findingBackground(_ kind: String, notAsked: Bool = false) -> NSColor {
-        if notAsked && kind != "secret" { return NSColor.systemRed.withAlphaComponent(0.12) }
-        switch kind {
-        case "secret": return NSColor.systemRed.withAlphaComponent(0.24)
-        case "file", "diff": return NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.systemOrange.withAlphaComponent(0.20)
-                : NSColor.systemYellow.withAlphaComponent(0.30)
-        }
-        case "identifier": return NSColor.systemPurple.withAlphaComponent(0.13)
-        default: return NSColor.selectedTextBackgroundColor
+        if kind == "secret" { return NSColor.systemRed.withAlphaComponent(0.24) }
+        if kind == "capability" { return NSColor.systemRed.withAlphaComponent(0.12) }
+        if notAsked && kind != "signin" { return NSColor.systemRed.withAlphaComponent(kind == "identifier" ? 0.14 : 0.16) }
+        return NSColor(name: nil) { appearance in
+            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let base = dark ? NSColor.white : NSColor.black
+            return base.withAlphaComponent(kind == "identifier" ? (dark ? 0.08 : 0.05) : (dark ? 0.13 : 0.08))
         }
     }
 }
@@ -204,32 +226,48 @@ enum Notable {
             parts.append(red(app.otherRequests > 0 ? "\(app.tlsCount) unreadable"
                              : "\(app.tlsCount) refused " + (app.tlsCount == 1 ? "connection" : "connections")))
         }
-        if parts.isEmpty {
-            parts.append(AttributedString(app.neutralRequests > 0 ? Fmt.plural(app.neutralRequests, "expected request") : "nothing"))
-        }
         if app.otherSecrets > 0 { parts.append(secretText(app.otherSecrets, app.otherSecretLabel)) }
         if app.otherFiles > 0 { parts.append(red(Fmt.plural(app.otherFiles, "file"))) }
         if !app.otherIds.isEmpty { parts.append(red(ids(app.otherIds))) }
-        var terms: [AttributedString] = app.otherTerms.prefix(3).map { red($0) }
-        if terms.count < 3 { terms += app.neutralTerms.prefix(3 - terms.count).map { AttributedString($0) } }
-        if !terms.isEmpty {
-            var t = AttributedString()
-            for (i, x) in terms.enumerated() {
-                if i > 0 { t += app.otherTerms.isEmpty ? AttributedString(", ") : red(", ") }
-                t += x
-            }
-            parts.append(t)
+        if !app.otherTerms.isEmpty { parts.append(red(app.otherTerms.prefix(3).joined(separator: ", "))) }
+        guard !parts.isEmpty else { return AttributedString("not asked for: nothing") }
+        var body = AttributedString()
+        for (i, p) in parts.enumerated() {
+            if i > 0 { body += red(" \u{00B7} ") }
+            body += p
         }
-        let anyRed = app.otherRequests > 0 || app.tlsCount > 0 || app.otherSecrets > 0 || app.otherFiles > 0 || !app.otherIds.isEmpty
-        var out = anyRed ? red("not asked for: ") : AttributedString("not asked for: ")
-        var body = join(parts)
-        if anyRed {
-            for run in body.runs where body[run.range].foregroundColor == nil && String(body[run.range].characters) == " \u{00B7} " {
-                body[run.range].foregroundColor = .red
-            }
+        return red("not asked for: ") + body
+    }
+
+    static func capability(_ app: AppSummary) -> AttributedString? {
+        var parts: [String] = []
+        if let o = app.topOffer { parts.append(o.label) }
+        if !app.called.isEmpty {
+            let tools = app.called.map { $0.hasPrefix("the cloud called ") ? String($0.dropFirst(17)) : $0 }
+            parts.append("the cloud called " + tools.prefix(3).joined(separator: ", ") + (tools.count > 3 ? ", +\(tools.count - 3)" : ""))
         }
-        out += body
-        return out
+        return parts.isEmpty ? nil : red(parts.joined(separator: " \u{00B7} "))
+    }
+
+    static func capabilityDetail(_ app: AppSummary) -> String? {
+        guard let d = app.topOffer?.detail, !d.isEmpty else { return nil }
+        return d
+    }
+
+    static func signin(_ app: AppSummary) -> String? {
+        guard !app.signins.isEmpty else { return nil }
+        return "signs in to its own service: " + app.signins.prefix(3).joined(separator: ", ")
+    }
+
+    static func hostList(_ hosts: [String], limit: Int = 4) -> String {
+        var s = hosts.prefix(limit).joined(separator: ", ")
+        if hosts.count > limit { s += ", +\(hosts.count - limit)" }
+        return s
+    }
+
+    static func neutral(_ app: AppSummary) -> String? {
+        guard app.neutralRequests > 0 else { return nil }
+        return "app settings, flags and updates: \(Fmt.plural(app.neutralRequests, "request")) \u{00B7} \(Fmt.size(app.neutralBytes)) \u{00B7} " + hostList(app.neutralHosts)
     }
 }
 

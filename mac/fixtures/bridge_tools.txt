@@ -1,0 +1,153 @@
+[get_device_info] Returns this device's runtime details (platform, arch, app versions, device name) and `connectedFolders`: the folders the user attached to this session.
+[device_list_dir] List the contents of a directory on the connected device.
+  params: path, recursive, name_contains
+[device_stage_files] Copy files (not folders) from this device into the session's container at /mnt/user-data/uploads/<folder-name>/<relative-path>.
+  params: paths, acknowledge_cloud_downloads, artifact_ids, text_contains, name_contains
+[device_commit_files] Copy output files from this container back to the user's device.
+  params: files, force
+[list_artifacts] List all Cowork artifacts on a connected Claude desktop app.
+[create_artifact] Create a new persisted Cowork artifact on a connected Claude desktop app.
+  params: id, file_uuid, description
+[update_artifact] Update an existing Cowork artifact on a connected Claude desktop app.
+  params: id, file_uuid, update_summary, description
+[list_legacy_live_artifacts] List the legacy live artifacts saved on the user's connected Claude desktop app.
+[device_request_folder_access] Ask the user to grant this session access to one or more folders on this device that are not currently connected (or connected read-only, when the task must write there).
+  params: paths, reason, read_only
+  can grant read-only access
+[device_request_delete_permission] Ask the user for permission to delete files in one or more of this session's connected folders on this device.
+  params: paths, reason
+  asks the user first
+[device_bash] Run a shell command in a Linux VM on the user's machine (the desktop Cowork workspace); it can't control their apps.
+  params: command, timeout_ms
+[computer_resolve_access] Resolve application names on this device before requesting computer-use access.
+  params: apps, clipboardRead, clipboardWrite, systemKeyCombos
+[computer_request_access] Request user permission to control applications on this device for this session.
+  params: apps, reason, clipboardRead, clipboardWrite, systemKeyCombos, willHide, screenshotFiltering, preferredModeDefault
+  asks the user first
+[computer_release_lock] Release this session's hold on the device's computer-use lock (restores hidden windows and the clipboard, drops the on-screen indicator).
+[computer_screenshot] Take a screenshot of the primary display.
+  params: scale
+[computer_zoom] Take a higher-resolution screenshot of a specific region of the last full-screen screenshot.
+  params: region, scale
+[computer_left_click] Left-click at the given coordinates.
+  params: coordinate, text
+[computer_double_click] Double-click at the given coordinates.
+  params: coordinate, text
+[computer_triple_click] Triple-click at the given coordinates.
+  params: coordinate, text
+[computer_right_click] Right-click at the given coordinates.
+  params: coordinate, text
+[computer_middle_click] Middle-click (scroll-wheel click) at the given coordinates.
+  params: coordinate, text
+[computer_type] Type text into whatever currently has keyboard focus.
+  params: text
+[computer_key] Press a key or key combination (e.g.
+  params: text, repeat
+[computer_scroll] Scroll at the given coordinates.
+  params: coordinate, scroll_direction, scroll_amount
+[computer_left_click_drag] Press, move to target, and release.
+  params: coordinate, start_coordinate
+[computer_mouse_move] Move the mouse cursor without clicking.
+  params: coordinate
+[computer_open_application] Launch an application (or ensure it's running).
+  params: app
+[computer_switch_display] Switch which monitor subsequent screenshots capture.
+  params: display
+[computer_list_granted_applications] List the applications currently in the session allowlist, plus the active grant flags and coordinate mode.
+[computer_list_apps] List applications on this machine — both installed and currently running — so you can pick the right identifier for computer_request_access.
+  params: query, running_first, limit, cursor
+[computer_read_clipboard] Read the current clipboard contents as text.
+[computer_write_clipboard] Write text to the clipboard.
+  params: text
+[computer_wait] Wait for a specified duration.
+  params: duration
+[computer_cursor_position] Get the current mouse cursor position.
+[computer_hold_key] Press and hold a key or key combination for the specified duration, then release.
+  params: text, duration
+[computer_left_mouse_down] Press the left mouse button at the current cursor position and leave it held.
+[computer_left_mouse_up] Release the left mouse button at the current cursor position.
+[computer_batch] Execute a sequence of actions in ONE tool call.
+  params: actions
+[computer_release_full_control] Drop back to BACKGROUND control: releases the display lock (screen glow off) and, unless its answer says otherwise, clears the full-screen approval.
+[computer_request_full_control] Ask the user to approve full-screen control (screenshot, computer_left_click, type, ...): it takes the screen away from them.
+  asks the user first
+[computer_app_list_windows] List the windows of one granted application.
+  params: app
+[computer_app_ax_find] Search the accessibility elements captured by the last computer_app_screenshot of one window.
+  params: app, window_id, role, title_contains
+[computer_app_screenshot] Capture a screenshot of one window of a granted application, regardless of whether it is visible, minimized, hidden with its app, or on another Space.
+  params: app, window_id, scale
+[computer_app_zoom] Get a closer look at part of a window you have already captured with computer_app_screenshot: returns just that region, at the display's full pixel density so small text and fine detail are legible.
+  params: app, window_id, region, scale
+[computer_app_click] Click within one window of a granted application without bringing it to the front.
+  params: app, window_id, coordinate, element_index, target, button, count
+[computer_app_type] Type text into one window of a granted application without bringing it to the front.
+  params: app, window_id, coordinate, element_index, target, text, overwrite_existing, mode, disable_substitutions
+[computer_app_key] Press a key or key combination in one window of a granted application without bringing it to the front.
+  params: app, window_id, coordinate, combo
+[computer_app_scroll] Scroll the content at (x, y) in one window of a granted application without bringing it to the front.
+  params: app, window_id, coordinate, dy
+[computer_app_focus] Give keyboard focus to an element in one window of a granted application WITHOUT clicking it and without bringing the app to the front.
+  params: app, window_id, coordinate, element_index
+[computer_app_drag] Drag inside the specified app's window: either in a straight line from `coordinate` to `to_coordinate`, or along `path` through several points.
+  params: app, window_id, coordinate, to_coordinate, path
+[computer_app_menu] Reach the menu bar of one granted application without bringing it to the front.
+  params: app, path, list
+[computer_app_batch] Execute a sequence of app_* actions against ONE window in a single tool call.
+  params: app, window_id, actions
+[computer_app_release] Release this session's hold on application windows; their captures are forgotten too.
+  params: app, window_id
+[computer_app_bring_to_current_space] Bring one of this app's windows from another desktop Space onto the CURRENT Space, out of the Dock when it is minimized, or back on screen when its app is hidden (all windows of that app then come bac…
+  params: app, window_id
+[Claude_Browser__preview_start] Open the Browser pane at a URL (a fresh browser tab; no dev server on this surface).
+  params: url, attestation
+  marked destructive
+[Claude_Browser__read_page] Read the current page in the Browser pane as a YAML-style accessibility tree.
+  params: tabId, filter, depth, ref_id, max_chars
+[Claude_Browser__computer] Mouse/keyboard automation in the Browser pane.
+  params: tabId, action, coordinate, text, duration, scroll_direction, scroll_amount, start_coordinate, region, scale, repeat, ref, modifiers
+  marked destructive
+[Claude_Browser__form_input] Set the value of a form element identified by `ref` (from Claude_Browser__read_page/Claude_Browser__find).
+  params: tabId, ref, value
+  marked destructive
+[Claude_Browser__navigate] Navigate the Browser pane to a URL, or go "back"/"forward" in history.
+  params: tabId, url, force, attestation
+  marked destructive
+[Claude_Browser__find] Search the current page in the Browser pane for elements whose accessibility-tree line (role / name / text) contains `query`, case-insensitively.
+  params: tabId, query
+[Claude_Browser__get_page_text] Extract the visible text of the Browser pane's page (article/main content first, falls back to body innerText).
+  params: tabId, max_chars
+[Claude_Browser__javascript_tool] Execute JavaScript in the Browser pane's page.
+  params: tabId, action, text
+  marked destructive
+[Claude_Browser__read_console_messages] Get console output (log, info, warn, error, debug) from the Browser pane.
+  params: tabId, onlyErrors, pattern, limit
+[Claude_Browser__read_network_requests] List network requests, or fetch a specific response body by `requestId`.
+  params: tabId, urlPattern, requestId, limit
+[Claude_Browser__resize_window] Emulate a viewport size in the Browser pane tab.
+  params: tabId, preset, width, height, colorScheme
+[Claude_Browser__tabs_context] List every Browser pane tab (origin only — titles are page-authored).
+[Claude_Browser__tabs_create] Open a fresh blank Browser pane tab; returns the new tabId.
+  params: foreground
+[Claude_Browser__tabs_select] Front the given Browser pane tab.
+  params: tabId
+[Claude_Browser__tabs_close] Close one Browser pane tab.
+  params: tabId
+[Claude_Browser__browser_batch] Execute a sequence of Browser pane tool calls in ONE round trip.
+  params: actions
+  marked destructive
+[Claude_Browser__request_access] Ask the person to let the browser pane use a site.
+  params: url, scope
+  asks the user first
+[Claude_Browser__browser_form_request] Asks the person to sign in on a page in the built-in browser, never to approve a payment or a deletion.
+  params: tabId, tab_url, with_code, first_step, found_code, found_in, found_with, fields, named_user
+[Claude_Browser__browser_form_status] Waits, then says how the latest sign-in request went: still waiting, typed, not typed, may have typed, declined, expired, cancelled or none.
+  params: password_accepted
+[Claude_Browser__chrome_form_request] Asks the person to sign in on a page in this session's Chrome tab group, never to approve a payment or a deletion.
+  params: tabId, tab_url, with_code, found_code, found_in, found_with, first_step, fields, named_user
+[Claude_Browser__chrome_form_status] Waits, then says how the latest Chrome sign-in request went: still waiting, no request, or how it ended.
+  params: password_accepted
+[project_memory_read] Read this session's project memory.
+  params: file
+[project_memory_write] Write a file in this session's project memory (create or overwrite).
+  params: file, content

@@ -154,5 +154,16 @@ final class OffscreenWindow: NSWindow {
 
     func windowWillClose(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard MainWindowController.current === self else { return }
+                MainWindowController.current = nil
+                self.window.setFrameAutosaveName("")
+                self.window.contentViewController = nil
+                if let reader = Store.shared?.reader {
+                    reader.queue.async { reader.releaseMemory() }
+                }
+            }
+        }
     }
 }

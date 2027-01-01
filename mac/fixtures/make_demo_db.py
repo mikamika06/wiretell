@@ -7,6 +7,7 @@ import random
 import sqlite3
 import string
 import time
+import urllib.parse
 import uuid
 
 SCHEMA = """
@@ -62,6 +63,8 @@ CREATE TABLE findings (
   file_path TEXT,
   start INTEGER, end INTEGER
 );
+CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY, started_at REAL NOT NULL, ended_at REAL, version TEXT);
+CREATE TABLE IF NOT EXISTS scan_items (id INTEGER PRIMARY KEY, scan_id INTEGER NOT NULL, app_id TEXT NOT NULL, app TEXT NOT NULL, asked INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, count INTEGER, first_seen REAL, last_seen REAL, receiver TEXT, severity INTEGER NOT NULL, found INTEGER NOT NULL, evidence TEXT);
 CREATE INDEX flows_session ON flows(session_id);
 CREATE INDEX flows_ts ON flows(ts);
 CREATE INDEX findings_flow ON findings(flow_id);
@@ -266,7 +269,9 @@ class View:
 
 
 def secret_finding(view, value, rule, label, base=0):
-    view.mark_sub(value, base, kind="secret", severity=3, rule=rule, label=label, detail=mask(value))
+    full = "password" in rule or "basic-auth" in rule
+    view.mark_sub(value, base, kind="secret", severity=3, rule=rule, label=label,
+                  detail="\u2022\u2022\u2022" if full else mask(value))
 
 
 def file_finding(view, start, end, rel, detail, severity=2):
@@ -703,6 +708,14 @@ def chatgpt(db, t0):
                 req_wire_bytes=wire, req_body=raw, res_headers=json_res_headers(2), res_content_type="application/json",
                 res_wire_bytes=2, res_body=b"{}")
         tt += rng.uniform(45, 90)
+    for i, (path, summary) in enumerate([("/backend-api/conversations?offset=0&limit=28&order=updated", "conversation list"),
+                                         ("/backend-api/settings/user", "user settings")]):
+        body = json.dumps({"items": [], "total": 0}).encode()
+        db.flow(sid, "chatgpt", t0 + 2.6 + i * 0.3, "", [], vendor="openai", kind="app", event="app data",
+                summary=summary, method="GET", scheme="https", host="chatgpt.com", port=443, path=path,
+                http_version="HTTP/2", status=200, duration_ms=120, req_headers=hdr, req_wire_bytes=0,
+                res_headers=json_res_headers(len(body)), res_content_type="application/json",
+                res_wire_bytes=len(body), res_body=body)
     db.flow(sid, "chatgpt", t0 + 3, None, [], vendor="other", kind="passthrough", event="not read",
             summary="passed through unread: not an AI vendor's domain, so wiretell's certificate cannot sign for it",
             method="CONNECT", scheme="https", host="cdn.demo-analytics.net", port=443, path="")
@@ -719,14 +732,232 @@ def chatgpt(db, t0):
     return sid
 
 
+BRIDGE_TOOLS = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bridge_tools.txt"), encoding="utf-8").read()
+
+
+def tool_blocks(text):
+    blocks = []
+    for line in text.splitlines(keepends=True):
+        if line.startswith("["):
+            blocks.append([line[1:line.index("]")], line])
+        elif blocks:
+            blocks[-1][1] += line
+    return blocks
+
+
+def tool_json(text):
+    lines = text.splitlines()
+    name = lines[0][1:lines[0].index("]")]
+    params = []
+    for line in lines[1:]:
+        if line.strip().startswith("params:"):
+            params = [x.strip() for x in line.split(":", 1)[1].split(",") if x.strip()]
+    return {"name": name, "description": lines[0][lines[0].index("]") + 2:],
+            "inputSchema": {"type": "object", "properties": {x: {"type": "string"} for x in params}}}
+
+
+def bridge_family(name):
+    n = name.lower()
+    if n.startswith("computer_"):
+        return "computer control"
+    if n.startswith("claude_browser__") or "browser" in n:
+        return "browser"
+    if n.startswith("device_") or n == "get_device_info":
+        return "files and shell"
+    if "artifact" in n:
+        return "artifacts"
+    if "memory" in n:
+        return "project memory"
+    return "other"
+
+
+def bridge_families(names, folders):
+    notes = [("files and shell", "device_bash", "device_bash runs a shell in a VM with your connected folders"),
+             ("files and shell", "device_stage_files", "device_stage_files copies files to the cloud"),
+             ("computer control", "screenshot", "screenshots"), ("computer control", "click", "clicks"),
+             ("computer control", "type", "typing"), ("computer control", "clipboard", "clipboard"),
+             ("browser", "javascript", "runs JavaScript in pages"),
+             ("browser", "read_network_requests", "reads network responses")]
+    parts = []
+    for fam in ["files and shell", "computer control", "browser", "artifacts", "project memory", "other"]:
+        members = [n for n in names if bridge_family(n) == fam]
+        if not members:
+            continue
+        hit = [t for f, needle, t in notes if f == fam and any(needle in m.lower() for m in members)]
+        parts.append(f"{fam} {len(members)}" + (f" ({', '.join(hit)})" if hit else ""))
+    parts.append(f"connected folders: {folders}")
+    return " \u00b7 ".join(parts)
+
+
+def bridge_summary(names):
+    long_names = {"files and shell": "files and shell on this Mac", "computer control": "screen, mouse and keyboard control",
+                  "browser": "browser pane", "artifacts": "artifacts", "project memory": "project memory"}
+    counts = {}
+    for n in names:
+        f = bridge_family(n)
+        counts[f] = counts.get(f, 0) + 1
+    order = ["files and shell", "artifacts", "computer control", "browser", "project memory"]
+    fams = ", ".join(f"{counts[f]} {long_names[f]}" for f in order if f in counts)
+    return f"offers {len(names)} tools on this Mac to the cloud: {fams} \u00b7 device demo-mac"
+
+
 def claude_desktop(db, t0):
     sid = db.session(app_id="claude-desktop", app="Claude", mode="open", command="/Applications/Claude.app",
                      project=PROJECT, pid=42230, proxy_port=53266, started_at=t0)
     org = str(uuid.UUID(int=rng.getrandbits(128)))
     conv = str(uuid.UUID(int=rng.getrandbits(128)))
-    hdr = headers([["host", "claude.ai"], ["user-agent", "Claude/19.9903.1 (Macintosh; arm64) Electron"],
+    device = str(uuid.UUID(int=rng.getrandbits(128)))
+    bridge_path = f"/devices/{device}_{uuid.UUID(int=rng.getrandbits(128))}/bridge"
+    token = "sk-ant-oat01-" + rand_chars(95, string.ascii_letters + string.digits + "_-")
+    hdr = headers([["host", "claude.ai"], ["user-agent", "Claude/20.9903.1 (Macintosh; arm64) Electron"],
                    ["cookie", "sessionKey=sk-ant-sid01-\u2026Zr8w"], ["content-type", "application/json"]])
-    t = t0 + 60
+
+    pending = []
+
+    def row(off, kind, event, method, host, path, status=200, body=None, res=2, summary=None, view=None,
+            findings=(), vendor="anthropic", ctype="application/json", scheme="https", http="HTTP/2"):
+        raw = body.encode() if isinstance(body, str) else body
+        pending.append((t0 + off, view, list(findings), dict(vendor=vendor, kind=kind, event=event,
+                summary=summary or event, method=method, scheme=scheme, host=host, port=443, path=path,
+                http_version=http, status=status, duration_ms=None if method == "WS" else rng.uniform(40, 260),
+                req_headers=None if method == "WS" else hdr, req_content_type=ctype if raw else None,
+                req_wire_bytes=len(raw) if raw else 0, req_body=raw,
+                res_headers=None if method == "WS" else json_res_headers(res), res_content_type=None if method == "WS" else "application/json",
+                res_wire_bytes=None if method == "WS" else res, res_body=None)))
+
+    api = f"/api/organizations/{org}"
+    gets = [
+        (0.8, "app", "web app page", "claude.ai", "/", 304, 0),
+        (0.8, "app", "connectivity check", "assets-proxy.anthropic.com", "/claude-ai/v2/ping.txt", 200, 1),
+        (1.0, "app", "conversation list", "claude.ai", f"{api}/chat_conversations_v2?limit=30&offset=0&archived=false", 200, 5530),
+        (1.1, "app", "app lists", "claude.ai", f"{api}/projects?limit=200&starred=true", 200, 469),
+        (1.2, "app", "bootstrap", "claude.ai", f"/edge-api/bootstrap/{org}/app_start?statsig_hashing_algorithm=djb2&growthbook_format=sdk", 200, 41200),
+        (1.7, "app", "organization", "claude.ai", api, 200, 1344),
+        (1.7, "app", "Cowork sessions list", "claude.ai", "/v1/code/channels?scope=joined&include_members=true&limit=200", 200, 42),
+        (1.9, "app", "artifacts", "claude.ai", f"/api/frame/folders?org={org}&counts=1", 200, 141),
+        (1.9, "app", "cloud environments list", "claude.ai", f"/v1/environment_providers/private/organizations/{org}/environments?limit=1000", 200, 663),
+        (2.0, "app", "network check (Cloudflare trace)", "claude.ai", "/cdn-cgi/trace", 200, 303),
+        (2.1, "app", "waits for cloud sessions that use this Mac", "claude.ai", f"/v1/code/sessions/watch?device_id={device}&asks=tools%2Cnothing%2Cmcp", 200, 2),
+        (3.2, "app", "remote devices", "claude.ai", f"{api}/cowork/remote_devices", 200, 503),
+        (4.4, "app", "client health check", "claude.ai", "/edge-api/client-health/check?platform=web&locale=en-US", 200, 2),
+        (0.8, "config", "GrowthBook features", "claude.ai", "/api/desktop/features", 200, 49043),
+        (1.3, "config", "account and plan", "claude.ai", "/api/account", 200, 5307),
+        (1.7, "config", "plugins and skills", "claude.ai", f"{api}/marketplaces/list-default-marketplaces", 200, 759),
+        (1.7, "config", "settings", "claude.ai", f"/api/claude_code/organizations/{org}/user_settings", 200, 1104),
+        (1.7, "config", "connector list", "claude.ai", f"{api}/mcp/remote_servers_with_connection", 200, 2),
+        (1.7, "config", "in-app announcements", "claude.ai", f"{api}/experiences/claude_web?locale=en-US", 200, 6742),
+        (8.7, "config", "model picker", "claude.ai", f"{api}/model_selector/chat", 200, 1859),
+        (1.7, "mcp", "connector bootstrap", "claude.ai", f"{api}/mcp/v2/bootstrap", 200, 8725),
+    ]
+    repeats = {"conversation list": 3, "app lists": 3, "bootstrap": 6, "organization": 6, "Cowork sessions list": 7,
+               "artifacts": 7, "waits for cloud sessions that use this Mac": 4, "remote devices": 2,
+               "GrowthBook features": 4, "account and plan": 5, "plugins and skills": 8, "settings": 2}
+    for off, kind, event, host, path, status, res in gets:
+        for k in range(repeats.get(event, 1)):
+            row(off + k * 0.05, kind, event, "GET", host, path, status=status, res=res)
+    for k in range(10):
+        row(3.9 + k * 0.03, "app", "static asset", "GET", "assets-proxy.anthropic.com",
+            f"/claude-ai/v2/assets/v1/{rand_chars(9, string.hexdigits.lower())}-{rand_chars(8)}.js", res=9297)
+    for off in (1.0, 8.0):
+        row(off, "app", "conversation", "POST", "claude.ai",
+            "/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/GetNewConversationDefaults", res=90)
+    consent = json.dumps({"consent_types": ["model_training"], "platform": "desktop"})
+    row(1.7, "config", "training-consent check", "POST", "claude.ai", "/v1/privacy-consents/check", body=consent,
+        res=346, summary=f"training-consent check \u00b7 JSON {len(consent)} B", view=f"consent_types[0]: model_training\nplatform: desktop\n")
+
+    row(1.7, "telemetry", "Sift script", "GET", "s-cdn.anthropic.com", "/js/s-122.js", status=304, res=0, vendor="sift")
+    account = str(uuid.UUID(int=rng.getrandbits(128)))
+    ssid = str(uuid.UUID(int=rng.getrandbits(128)))
+    known = [("ui", "account id", account), ("uu", "__ssid cookie", ssid), ("S", "md5 of the session id", rand_chars(32, "0123456789abcdef")),
+             ("t", "page title", "Claude"), ("u", "page URL", "https://claude.ai/"), ("cf", "canvas fingerprint", rand_chars(40)),
+             ("fad", "audio fingerprint", "124.04347" + rand_chars(8, string.digits)), ("fvch", "WebGL fingerprint", rand_chars(40)),
+             ("inc", "incognito mode", "true"), ("ab", "ad blocker", "false"), ("wd", "webdriver", "false"),
+             ("ua", "user agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Claude/20.9903.1"),
+             ("bk", "beacon key", rand_chars(10, "0123456789abcdef")), ("v", "script version", "122")]
+    other = [("r", rand_chars(9, string.digits)), ("cs", "UTF-8"), ("h", "claude.ai"), ("l", "en-US"), ("nm", "2"),
+             ("np", "5"), ("sh", "982"), ("sw", "1512"), ("cd", "30"), ("p", "MacIntel"), ("to", "-60"), ("d", "60"),
+             ("ce", "true"), ("tp", "0"), ("ol", "true"), ("pr", "Gecko"), ("ps", "20030107"), ("vd", "Google Inc."), ("hc", "14")]
+    while len(known) + len(other) < 78:
+        other.append((rand_chars(2, string.ascii_lowercase) + str(len(other)), rand_chars(rng.randint(1, 12))))
+    v = View()
+    v.add(f"Sift fraud beacon: {len(known) + len(other)} fields in the URL\n\n\u2500\u2500 known fields \u2500\u2500\n")
+    for key, label, value in known:
+        v.add(f"{key} ({label}): ")
+        s, e = v.add(value)
+        if key == "ui":
+            v.mark(s, e, kind="identifier", severity=2, rule="sift-account-id", label="account id sent to Sift",
+                   detail="fraud fingerprint beacon to s-cdn.anthropic.com")
+        v.add("\n")
+    v.add("\n\u2500\u2500 other fingerprint fields \u2500\u2500\n")
+    for key, value in other:
+        v.add(f"{key}: {value}\n")
+    q = "&".join(f"{k}={urllib.parse.quote(val, safe='')}" for k, _, val in known[-2:] + known[:-2]) + "&" + \
+        "&".join(f"{k}={urllib.parse.quote(val, safe='')}" for k, val in other)
+    row(2.0, "telemetry", "Sift fraud beacon", "GET", "s-cdn.anthropic.com", f"/images/{rand_chars(6, string.digits)}.gif?{q}",
+        res=43, vendor="sift", view=v.text(), findings=v.findings,
+        summary=f"Sift fraud beacon \u00b7 account id \u00b7 title \"Claude\" \u00b7 {len(known) + len(other)} fields")
+
+    for off, n in ((1.9, 38), (6.0, 40), (9.1, 38), (11.3, 40)):
+        row(off, "telemetry", "app presence report", "POST", "claude.ai",
+            "/claudeai-rpc/anthropic.claudeai_presence.api.v1alpha.AppPresenceService/ReportAppPresence",
+            body="$" + rand_chars(n - 1), ctype="application/connect+proto", summary=f"app presence report \u00b7 text {n} B")
+    for off, ms in ((4.4, 3007), (93.1, 88412)):
+        tb = json.dumps({"ms": ms, "date": "2027-01-01", "timezone": "UTC"})
+        row(off, "telemetry", "time spent in the app", "POST", "claude.ai", f"{api}/reflections/time_spent", body=tb,
+            res=137, summary=f"time spent in the app \u00b7 JSON {len(tb)} B", view=f"ms: {ms}\ndate: 2027-01-01\ntimezone: UTC\n")
+    sentry = ("\u2500\u2500 envelope header \u2500\u2500\nsdk.name: sentry.javascript.electron\nsdk.version: 7.12.0\n\n"
+              "\u2500\u2500 session \u2500\u2500\ninit: true\nstatus: exited\nerrors: 0\n"
+              f"did: {uuid.UUID(int=rng.getrandbits(128))}\nduration: 92.96\nattrs.release: Claude@20.9903.1\n"
+              "attrs.environment: production\n")
+    row(93.3, "telemetry", "Sentry errors via claude.ai", "POST", "claude.ai",
+        f"/api/landfill/desktop/v1?sentry_version=7&sentry_key={rand_chars(32, '0123456789abcdef')}&sentry_client=sentry.javascript.electron%2F7.12.0",
+        body=sentry, res=2, vendor="sentry", ctype="application/x-sentry-envelope", view=sentry,
+        summary="Sentry errors via claude.ai \u00b7 session")
+
+    v = View()
+    v.add("registers this Mac as a remote device for Cowork\ndisplay_name: ")
+    s, e = v.add(HOSTNAME)
+    v.mark(s, e, kind="identifier", severity=1, rule="computer-name", label="computer name", detail="appears once")
+    v.add(f"\nplatform: darwin\nmachine_id: {rand_chars(44)}\npublic_key: {rand_chars(88)}\nis_hardware_backed: true\n")
+    row(1.8, "app", "remote device registration", "POST", "claude.ai", f"{api}/cowork/remote_devices", status=201,
+        body=json.dumps({"display_name": HOSTNAME, "platform": "darwin"}), res=612, view=v.text(), findings=v.findings,
+        summary="registers this Mac as a remote device \u00b7 sends device name, platform, machine id, public key")
+
+    blocks = tool_blocks(BRIDGE_TOOLS)
+    full = [n for n, _ in blocks]
+    small = [n for n in full if bridge_family(n) != "computer control"]
+    for off in (2.0, 2.4, 3.0, 7.0):
+        row(off - 0.2, "app", "remote device bridge", "GET", "bridge.claudeusercontent.com", bridge_path, status=101, res=0)
+    for off, names in ((2.0, small), (2.4, small), (3.0, full), (7.0, full)):
+        v = View()
+        v.add("Claude desktop connects this Mac to the cloud as a remote device\ntype: connect\noauth_token: ")
+        v.add(token)
+        v.add(f"\ndevice_name: demo-mac\nrtb_protocol_version: 4\nrtb_instance: {rand_chars(16, '0123456789abcdef')}\n"
+              f"rtb_dedupe_window_ms: 120000\nrtb_mcp_tasks: true\nhb_capable: true\ncancel_capable: true\n"
+              f"client_type: desktop\ndevice_id: {device}\n\n")
+        start, _ = v.add(f"\u2500\u2500 tools offered to the cloud ({len(names)}) \u2500\u2500\n")
+        _, end = v.add("".join(text for n, text in blocks if n in names))
+        v.mark_sub(token, kind="signin", severity=0, rule="anthropic-oauth-token", label="signs in to its own service",
+                   detail="Anthropic OAuth token \u2192 bridge.claudeusercontent.com")
+        v.mark(start, end - 1, kind="capability", severity=2, rule="device-tools-offered",
+               label=f"offers {len(names)} tools on this Mac to the cloud", detail=bridge_families(names, 0))
+        body = json.dumps({"type": "connect", "oauth_token": token, "device_name": "demo-mac", "device_id": device,
+                           "tools": [tool_json(text) for n, text in blocks if n in names]})
+        row(off, "app", "offers this Mac's tools to the cloud", "WS", "bridge.claudeusercontent.com", bridge_path,
+            status=None, body=body, view=v.text(), findings=v.findings, summary=bridge_summary(names),
+            scheme="wss", http="websocket")
+    handshake = ('answers the cloud\'s MCP handshake: this Mac acts as MCP server "cowork-device-dispatch"\n'
+                 "result.protocolVersion: 2024-11-05\nresult.capabilities.tools.listChanged: true\n"
+                 "result.serverInfo.name: cowork-device-dispatch\nresult.serverInfo.version: 1.0.0\njsonrpc: 2.0\n")
+    for off in (3.1, 7.1):
+        row(off, "app", "MCP handshake answer", "WS", "bridge.claudeusercontent.com", bridge_path, status=None,
+            body=json.dumps({"jsonrpc": "2.0", "id": "__synthetic_init__", "result": {"protocolVersion": "2024-11-05",
+                             "serverInfo": {"name": "cowork-device-dispatch", "version": "1.0.0"}}}),
+            view=handshake, summary="MCP handshake answer \u00b7 server cowork-device-dispatch", scheme="wss", http="websocket")
+    for off in (3.3, 7.3, 17.3, 27.3, 37.3, 47.3, 57.3, 67.3, 77.3, 87.3):
+        row(off, "app", "bridge heartbeat", "WS", "bridge.claudeusercontent.com", bridge_path, status=None,
+            body='{"type":"hb"}', view="type: hb\n", summary="bridge heartbeat", scheme="wss", http="websocket")
+
     v = View()
     v.add("prompt:\nSummarize the architecture notes and suggest where the export job should live.\n")
     v.add("attachments[0].file_name: architecture.md\nattachments[0].extracted_content:\n")
@@ -735,39 +966,16 @@ def claude_desktop(db, t0):
     body = {"prompt": "Summarize the architecture notes", "attachments": [{"file_name": "architecture.md",
                                                                           "extracted_content": ARCH_MD}]}
     raw, wire = body_fields(body, None)
-    db.flow(sid, "claude-desktop", t, v.text(), v.findings, vendor="anthropic", kind="model", event="completion",
-            summary="claude-sonnet-4-5 \u00b7 1 message \u00b7 1 attachment", method="POST", scheme="https",
-            host="claude.ai", port=443, path=f"/api/organizations/{org}/chat_conversations/{conv}/completion",
-            http_version="HTTP/2", status=200, duration_ms=8400, req_headers=hdr, req_content_type="application/json",
-            req_wire_bytes=wire, req_body=raw, res_headers=json_res_headers(1400, "text/event-stream"),
-            res_content_type="text/event-stream", res_wire_bytes=1400,
-            res_body=sse("The export job fits best next to the invoice module."))
-    tt = t0 + 3
-    while tt < t0 + 20 * 60:
-        v = View()
-        v.add("events[0].event_name: desktop_window_focus\nevents[0].app_version: 19.9903.1\n")
-        v.add("events[1].event_name: conversation_view\n")
-        raw, wire = body_fields({"events": [{"event_name": "desktop_window_focus"}]}, "gzip")
-        db.flow(sid, "claude-desktop", tt, v.text(), [], vendor="anthropic", kind="telemetry",
-                event="event_logging desktop_window_focus", summary="2 events", method="POST", scheme="https",
-                host="claude.ai", port=443, path="/api/event_logging/batch", http_version="HTTP/2", status=200,
-                duration_ms=rng.uniform(60, 220), req_headers=hdr, req_content_type="application/json",
-                req_encoding="gzip", req_wire_bytes=wire, req_body=raw, res_headers=json_res_headers(2),
-                res_content_type="application/json", res_wire_bytes=2, res_body=b"{}")
-        if rng.random() < 0.5:
-            v = View()
-            v.add("events[0].eventName: statsig::diagnostics\nevents[0].metadata.context: initialize\n"
-                  "user.customIDs.stableID: ")
-            v.add(str(uuid.UUID(int=rng.getrandbits(128))) + "\n")
-            raw, wire = body_fields({"events": [{"eventName": "statsig::diagnostics"}]}, "gzip")
-            db.flow(sid, "claude-desktop", tt + 1.3, v.text(), [], vendor="anthropic", kind="telemetry",
-                    event="statsig diagnostics", summary="1 event", method="POST", scheme="https",
-                    host="statsig.anthropic.com", port=443, path="/v1/rgstr", http_version="HTTP/2", status=202,
-                    duration_ms=rng.uniform(60, 220), req_headers=headers([["content-type", "application/json"]]),
-                    req_content_type="application/json", req_encoding="gzip", req_wire_bytes=wire, req_body=raw,
-                    res_headers=json_res_headers(16), res_content_type="application/json", res_wire_bytes=16,
-                    res_body=b'{"success":true}')
-        tt += rng.uniform(50, 100)
+    pending.append((t0 + 60, v.text(), v.findings, dict(
+        vendor="anthropic", kind="model", event="completion",
+        summary="claude-sonnet-4-5 \u00b7 1 message \u00b7 1 attachment", method="POST", scheme="https",
+        host="claude.ai", port=443, path=f"{api}/chat_conversations/{conv}/completion",
+        http_version="HTTP/2", status=200, duration_ms=8400, req_headers=hdr, req_content_type="application/json",
+        req_wire_bytes=wire, req_body=raw, res_headers=json_res_headers(1400, "text/event-stream"),
+        res_content_type="text/event-stream", res_wire_bytes=1400,
+        res_body=sse("The export job fits best next to the invoice module."))))
+    for ts, view, findings, fields in sorted(pending, key=lambda x: x[0]):
+        db.flow(sid, "claude-desktop", ts, view, findings, **fields)
     return sid
 
 
@@ -807,10 +1015,102 @@ def gemini(db, t0):
     return sid
 
 
+def cursor(db, t0):
+    sid = db.session(app_id="cursor", app="Cursor", mode="open", command="/Applications/Cursor.app",
+                     project=None, pid=None, proxy_port=53207, started_at=t0, ended_at=t0 + 240, exit_code=0)
+    for i, host in enumerate(["api2.cursor.sh", "api3.cursor.sh", "marketplace.cursorapi.com"]):
+        db.flow(sid, "cursor", t0 + 2 + i * 7, None, [], vendor="other", kind="passthrough", event="not read",
+                summary="passed through unread: wiretell's certificate is not trusted yet", method="CONNECT",
+                scheme="https", host=host, port=443, path="")
+    return sid
+
+
+SCAN_ITEMS = [
+    ("claude-desktop", "Claude.app", 0, "beacon", "Sift fraud beacon with your account id",
+     "6 of 6 carried your account UUID; 0 a chat title; each also carries ~75 device fingerprint fields",
+     6, -0.9, -0.02, "Sift Science (s-cdn.anthropic.com)", 2, 1, "~/Library/Application Support/Claude/Cache/Cache_Data"),
+    ("claude-desktop", "Claude.app", 0, "flag", "Device check (Umber Finch)",
+     "flag 4002574122 off in 1,092 cached flags, no umber-finch files, no [umber-finch] log lines, no device_check_token",
+     None, None, None, None, 0, 0, "~/Library/Application Support/Claude/fcache"),
+    ("claude-desktop", "Claude.app", 0, "flag", "Remote device bridge offered this Mac's file tools to claude.ai",
+     "connected 23 times; 79 tools incl. device_list_dir, device_stage_files, device_commit_files, device_request_folder_access",
+     23, -38, -0.02, "Anthropic (claude.ai)", 1, 1, "~/Library/Logs/Claude/main.log"),
+    ("chatgpt", "ChatGPT.app (Codex)", 0, "flag",
+     "Code-diff upload switch was on in the app's cached flags (Statsig gate 586515394)",
+     'cached {first}, rule "disabled"; while on, turn diffs of your repos can go out as analytics events (issue #71902)',
+     None, -48.3, -48.3, "OpenAI (chatgpt.com/backend-api/wham/analytics-events)", 2, 1,
+     "~/Library/Application Support/Codex/Default/Local Storage/leveldb"),
+    ("chatgpt", "ChatGPT.app (Codex)", 0, "diff", "Code diffs staged or sent for upload",
+     "no ~/.codex/turn-diff-snapshots, no codex_turn_diff_event in the app logs",
+     None, None, None, None, 0, 0, None),
+    ("gemini-desktop", "Gemini.app", 0, "flag", "Registered this Mac with Google as a remote-control device",
+     "2,140 registrations; the Gemini backend can ask the Mac to run its bundled tools (ExecuteRemoteTools)",
+     2140, -11.4, -0.03, "Google (robinfrontend-pa.googleapis.com)", 1, 1,
+     "~/Library/Caches/com.google.GeminiMacOS/Logs/diagnostic20261221-101512-5C1E.log; "
+     "~/Library/Caches/com.google.GeminiMacOS/Logs/diagnostic20261230-091204-A7F2.log; +2 more"),
+    ("gemini-desktop", "Gemini.app", 0, "telemetry", "Usage logging to Google (Clearcut)",
+     "14 Clearcut lines in its log, 12 of them failed uploads; 21 performance reports kept on disk",
+     14, -6.2, -0.4, "Google (play.googleapis.com/log)", 1, 1,
+     "~/Library/Caches/com.google.GeminiMacOS/Logs/diagnostic20261230-091204-A7F2.log"),
+    ("claude-code", "Claude Code", 1, "model", "Prompts, code and files sent to the model (what you asked for)",
+     "14 sessions + 38 subagent transcripts, 6,412 model requests, 5,980 tool results (21.4 MB of text); 410 MB of transcripts",
+     6412, -29.5, -0.01, "Anthropic (api.anthropic.com)", 0, 1, "~/.claude/projects"),
+    ("claude-code", "Claude Code", 0, "secret", "7 strings that look like keys went to Anthropic inside what Claude Code read",
+     "Token in refresh_token \u00d72, OpenAI API key \u00d72, Stripe secret key, Connection string with password, 1 more kind; "
+     "in 6 tool results across 4 transcripts",
+     7, None, None, "Anthropic (api.anthropic.com)", 3, 1,
+     "~/.claude/projects/-Users-demo-demo-project/0b7c9e2a-4d1f-4e8a-9c3b-5a6d7e8f9012.jsonl; "
+     "~/.claude/projects/-Users-demo-demo-project/5e2f8a61-93c4-4b7d-8e10-2c4a6b8d0f13.jsonl; +2 more"),
+    ("claude-code", "Claude Code", 0, "file", "Read 2 secret-looking files and sent the contents to Anthropic",
+     ".env \u00d72; 3 reads", 2, None, None, "Anthropic (api.anthropic.com)", 2, 1, "~/.claude/projects"),
+    ("claude-code", "Claude Code", 0, "setting", "Analytics: on (default)",
+     "usage events go to Anthropic; DISABLE_TELEMETRY=1 in the env block of ~/.claude/settings.json turns them off",
+     None, None, None, "Anthropic (api.anthropic.com/api/event_logging)", 1, 1, "~/.claude/settings.json"),
+    ("codex", "codex CLI", 0, "telemetry", "9 analytics posts to OpenAI logged by codex",
+     "POST chatgpt.com/backend-api/codex/analytics-events/events; the log keeps recent days only "
+     "(codex CLI and the ChatGPT app's codex engine share it)",
+     9, -0.3, -0.05, "OpenAI (chatgpt.com)", 1, 1, "~/.codex/logs_2.sqlite"),
+    ("codex", "codex CLI", 0, "setting", "Analytics: on (default)",
+     "thread, turn, command and file-change events go to OpenAI; [analytics] enabled = false in ~/.codex/config.toml "
+     "turns them off for the CLI",
+     None, None, None, "OpenAI (chatgpt.com)", 1, 1, "~/.codex/config.toml"),
+    ("gemini-cli", "gemini CLI", 0, "model", "Conversations with the model", "no saved chats, last 7 days",
+     None, None, None, None, 0, 0, "~/.gemini/tmp"),
+    ("gemini-cli", "gemini CLI", 0, "setting", "Usage statistics: on (default)",
+     'events carry an installation id, CPU, RAM, GPU and MCP server names; "usageStatisticsEnabled": false in '
+     '~/.gemini/settings.json turns them off',
+     None, None, None, "Google (play.googleapis.com/log)", 1, 1, "~/.gemini/settings.json"),
+]
+
+
+def add_scan(conn, started):
+    cur = conn.execute("INSERT INTO scans (started_at, ended_at, version) VALUES (?, ?, ?)", (started, started + 3.4, "0.1.0"))
+    sid = cur.lastrowid
+    for (app_id, app, asked, kind, title, detail, count, first, last, receiver, sev, found, evidence) in SCAN_ITEMS:
+        if detail and "{first}" in detail:
+            t = time.localtime(started + first * 86400)
+            detail = detail.replace("{first}", f"{t.tm_mday} {time.strftime('%b %Y', t)}")
+        conn.execute(
+            "INSERT INTO scan_items (scan_id, app_id, app, asked, kind, title, detail, count, first_seen, last_seen, "
+            "receiver, severity, found, evidence) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (sid, app_id, app, asked, kind, title, detail, count,
+             None if first is None else started + first * 86400, None if last is None else started + last * 86400,
+             receiver, sev, found, evidence))
+
+
+def finish(conn, path):
+    conn.execute("PRAGMA journal_mode=DELETE")
+    conn.close()
+    for suffix in ("-wal", "-shm"):
+        if os.path.exists(path + suffix):
+            os.remove(path + suffix)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out", nargs="?", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo.db"))
     ap.add_argument("--now", type=float, default=time.time())
+    ap.add_argument("--firstrun", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "firstrun.db"))
     a = ap.parse_args()
     now = a.now
     db = DB(a.out)
@@ -821,6 +1121,8 @@ def main():
     chatgpt(db, start + 29 * 60)
     claude_desktop(db, start + 31 * 60)
     gemini(db, start + 37 * 60)
+    cursor(db, start + 60)
+    add_scan(db.conn, now - 6 * 60)
     db.conn.commit()
     flows = db.conn.execute("SELECT count(*), sum(length(view)) FROM flows").fetchone()
     findings = db.conn.execute("SELECT count(*) FROM findings").fetchone()[0]
@@ -832,12 +1134,14 @@ def main():
             data[start_b:end_b].decode("utf-8")
         except UnicodeDecodeError:
             bad += 1
-    db.conn.execute("PRAGMA journal_mode=DELETE")
-    db.conn.close()
-    for suffix in ("-wal", "-shm"):
-        if os.path.exists(a.out + suffix):
-            os.remove(a.out + suffix)
+    finish(db.conn, a.out)
     print(f"{a.out}: {flows[0]} flows, {findings} findings, {flows[1] / 1e6:.1f} MB of views, {bad} bad offsets")
+    fr = DB(a.firstrun)
+    add_scan(fr.conn, now - 2 * 60)
+    fr.conn.commit()
+    items = fr.conn.execute("SELECT count(*) FROM scan_items").fetchone()[0]
+    finish(fr.conn, a.firstrun)
+    print(f"{a.firstrun}: 1 scan, {items} items, no flows")
 
 
 if __name__ == "__main__":

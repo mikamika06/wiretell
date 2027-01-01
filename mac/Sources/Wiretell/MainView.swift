@@ -163,15 +163,15 @@ struct FlowTableView: View {
                     .foregroundStyle(r.isOpaque ? .secondary : .primary)
             }
             .width(min: 90, ideal: 136)
-            TableColumn("Sent", value: \.reqWire) { r in
-                Text(r.isOpaque ? "\u{2014}" : Fmt.size(r.reqWire))
+            TableColumn("Sent", value: \.sent) { r in
+                Text(r.isOpaque ? "\u{2014}" : Fmt.size(r.sent))
                     .monospacedDigit()
                     .foregroundStyle(r.isOpaque ? .secondary : .primary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .width(min: 48, ideal: 60, max: 96)
             TableColumn("Findings", value: \.findingRank) { r in
-                FindingBadge(secrets: r.secretCount, files: r.fileCount, notAsked: r.intent == .notAsked, compact: true)
+                FindingBadge(secrets: r.secretCount, files: r.fileCount, tools: r.capabilityCount, notAsked: r.intent == .notAsked, compact: true)
             }
             .width(min: 56, ideal: 66, max: 140)
             TableColumn("Event", value: \.eventText) { r in

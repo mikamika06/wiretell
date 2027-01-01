@@ -2,3 +2,5 @@
 build/
 fixtures/demo.db
 fixtures/demo.db-*
+fixtures/firstrun.db
+fixtures/firstrun.db-*

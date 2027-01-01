@@ -131,6 +131,7 @@ final class Reader: @unchecked Sendable {
             return msg
         }
         sqlite3_busy_timeout(handle, 3000)
+        sqlite3_exec(handle, "PRAGMA cache_size = -512", nil, nil, nil)
         var st: OpaquePointer?
         let probe = sqlite3_prepare_v2(handle, "SELECT count(*) FROM sqlite_master", -1, &st, nil)
         let ok = probe == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW
@@ -205,7 +206,7 @@ final class Reader: @unchecked Sendable {
     func snapshot(now: Double, lastSeen: Int64) -> Snapshot {
         var snap = Snapshot()
         let hourAgo = now - 3600
-        rows("SELECT count(*), coalesce(sum(req_wire_bytes), 0), count(DISTINCT app_id) FROM flows WHERE ts >= ?", [hourAgo]) { st in
+        rows("SELECT count(*), coalesce(sum(\(Reader.sent("flows"))), 0), count(DISTINCT app_id) FROM flows WHERE ts >= ?", [hourAgo]) { st in
             snap.hourRequests = Int(st.int(0))
             snap.hourBytes = st.int(1)
             snap.hourApps = Int(st.int(2))
@@ -231,28 +232,45 @@ final class Reader: @unchecked Sendable {
             snap.answerTls += a.tlsCount
             if a.sentUnasked { snap.answerApps += 1 }
         }
-        snap.answerHosts = Int(scalar("SELECT count(DISTINCT host) FROM flows WHERE ts >= ? AND \(Intent.sql("flows")) = 2", [since]) ?? 0)
+        snap.answerHosts = Set(recent.flatMap(\.redHosts)).count
+        snap.answerOffer = recent.compactMap(\.topOffer).max { AppSummary.leadingNumber($0.label) < AppSummary.leadingNumber($1.label) }?.label
+        snap.answerCalled = Set(recent.flatMap(\.called)).count
+        snap.passHosts = Set(recent.flatMap(\.passHosts)).count
         snap.answerSecrets = Int(scalar("""
             SELECT count(DISTINCT fi.label) FROM findings fi JOIN flows fl ON fl.id = fi.flow_id
             WHERE fl.ts >= ? AND fi.kind = 'secret'
             """, [since]) ?? 0)
+        snap.answerSecretsOnlyModel = snap.answerSecrets > 0 && (scalar("""
+            SELECT count(*) FROM findings fi JOIN flows fl ON fl.id = fi.flow_id
+            WHERE fl.ts >= ? AND fi.kind = 'secret' AND \(Intent.sql("fl")) <> 0
+            """, [since]) ?? 0) == 0
         snap.allApps = loadApps(since: 0, detailed: false)
         snap.sessions = loadSessions()
-        if (scalar("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'scan_findings'") ?? 0) > 0 {
-            snap.scanCount = Int(scalar("SELECT count(*) FROM scan_findings") ?? 0)
-        }
+        snap.scan = loadScan()
+        releaseMemory()
         return snap
+    }
+
+    func releaseMemory() {
+        if let db { sqlite3_db_release_memory(db) }
+        malloc_zone_pressure_relief(nil, 0)
+    }
+
+    static func sent(_ t: String) -> String {
+        "(coalesce(length(\(t).req_body), 0) + CASE WHEN instr(\(t).path, '?') > 0 THEN length(\(t).path) - instr(\(t).path, '?') ELSE 0 END)"
     }
 
     private func loadApps(since: Double, detailed: Bool = true) -> [AppSummary] {
         var apps: [AppSummary] = []
         var index: [String: Int] = [:]
         rows("""
+            WITH f AS MATERIALIZED (
+                SELECT app_id, ts, kind, max_severity, \(Reader.sent("flows")) AS sent FROM flows WHERE ts >= ?)
             SELECT f.app_id,
                    (SELECT s.app FROM sessions s WHERE s.app_id = f.app_id ORDER BY s.id DESC LIMIT 1),
-                   count(*), coalesce(sum(f.req_wire_bytes), 0), max(f.ts),
+                   count(*), coalesce(sum(f.sent), 0), max(f.ts),
                    sum(f.kind = 'model'), sum(f.kind = 'telemetry'), max(f.max_severity)
-            FROM flows f WHERE f.ts >= ? GROUP BY f.app_id ORDER BY max(f.ts) DESC
+            FROM f GROUP BY f.app_id ORDER BY max(f.ts) DESC
             """, [since]) { st in
             var a = AppSummary(appId: st.string(0))
             a.name = st.text(1) ?? a.appId
@@ -267,17 +285,22 @@ final class Reader: @unchecked Sendable {
         }
         guard !apps.isEmpty, detailed else { return apps }
         var red: [String: [String: Int]] = [:]
-        var neutral: [String: [String: Int]] = [:]
+        var neutralHosts: [String: [String: Int]] = [:]
+        var passHosts: [String: Set<String>] = [:]
+        var redHosts: [String: Set<String>] = [:]
         rows("""
-            SELECT f.app_id, f.kind, f.vendor, count(*), coalesce(sum(length(f.req_body)), 0)
-            FROM flows f WHERE f.ts >= ? GROUP BY f.app_id, f.kind, f.vendor
+            WITH f AS MATERIALIZED (
+                SELECT app_id, kind, vendor, host, \(Reader.sent("flows")) AS sent FROM flows WHERE ts >= ?)
+            SELECT f.app_id, f.kind, f.vendor, f.host, count(*), coalesce(sum(f.sent), 0)
+            FROM f GROUP BY f.app_id, f.kind, f.vendor, f.host
             """, [since]) { st in
             let appId = st.string(0)
             guard let i = index[appId] else { return }
             let kind = st.string(1)
             let vendor = st.string(2)
-            let n = Int(st.int(3))
-            let b = st.int(4)
+            let host = st.string(3)
+            let n = Int(st.int(4))
+            let b = st.int(5)
             if kind != "tls_fail" && kind != "passthrough" {
                 apps[i].shownRequests += n
                 apps[i].bodyBytes += b
@@ -287,9 +310,15 @@ final class Reader: @unchecked Sendable {
                 apps[i].askedRequests += n
                 apps[i].askedBytes += b
             case .neutral:
-                apps[i].neutralRequests += n
-                neutral[appId, default: [:]][Intent.term(kind: kind, vendor: vendor), default: 0] += n
+                if kind == "passthrough" {
+                    passHosts[appId, default: []].insert(host)
+                } else {
+                    apps[i].neutralRequests += n
+                    apps[i].neutralBytes += b
+                    neutralHosts[appId, default: [:]][host, default: 0] += n
+                }
             case .notAsked:
+                redHosts[appId, default: []].insert(host)
                 if kind == "tls_fail" {
                     apps[i].tlsCount += n
                 } else {
@@ -303,7 +332,9 @@ final class Reader: @unchecked Sendable {
             d.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map(\.key)
         }
         for (appId, d) in red { if let i = index[appId] { apps[i].otherTerms = ranked(d) } }
-        for (appId, d) in neutral { if let i = index[appId] { apps[i].neutralTerms = ranked(d) } }
+        for (appId, d) in neutralHosts { if let i = index[appId] { apps[i].neutralHosts = ranked(d) } }
+        for (appId, h) in passHosts { if let i = index[appId] { apps[i].passHosts = h.sorted() } }
+        for (appId, h) in redHosts { if let i = index[appId] { apps[i].redHosts = h.sorted() } }
         rows("""
             SELECT fl.app_id, \(Intent.sql("fl")) = 0 AS asked, fi.kind,
                    count(DISTINCT CASE WHEN fi.kind IN ('file', 'diff') THEN coalesce(fi.file_path, fi.label) ELSE fi.label END),
@@ -321,9 +352,31 @@ final class Reader: @unchecked Sendable {
             case ("secret", false): apps[i].otherSecrets = count; apps[i].otherSecretLabel = label
             case ("identifier", true): apps[i].askedIds = labels
             case ("identifier", false): apps[i].otherIds = labels
-            case (_, true): apps[i].askedFiles += count
-            case (_, false): apps[i].otherFiles += count
+            case ("file", true), ("diff", true): apps[i].askedFiles += count
+            case ("file", false), ("diff", false): apps[i].otherFiles += count
+            default: break
             }
+        }
+        rows("""
+            SELECT fl.app_id, fi.rule, fi.label, max(coalesce(fi.detail, ''))
+            FROM findings fi JOIN flows fl ON fl.id = fi.flow_id
+            WHERE fl.ts >= ? AND fi.kind = 'capability' GROUP BY fl.app_id, fi.rule, fi.label ORDER BY min(fi.id)
+            """, [since]) { st in
+            guard let i = index[st.string(0)] else { return }
+            let label = st.string(2)
+            if st.string(1) == "device-tools-offered" || label.hasPrefix("offers ") {
+                apps[i].offers.append(Offer(label: label, detail: st.string(3)))
+            } else {
+                apps[i].called.append(label)
+            }
+        }
+        rows("""
+            SELECT fl.app_id, fi.detail FROM findings fi JOIN flows fl ON fl.id = fi.flow_id
+            WHERE fl.ts >= ? AND fi.kind = 'signin' AND fi.detail IS NOT NULL
+            GROUP BY fl.app_id, fi.detail ORDER BY min(fi.id)
+            """, [since]) { st in
+            guard let i = index[st.string(0)] else { return }
+            apps[i].signins.append(st.string(1))
         }
         rows("""
             SELECT fl.app_id, fi.kind,
@@ -353,12 +406,40 @@ final class Reader: @unchecked Sendable {
         return apps
     }
 
+    func latestScanTime() -> Double? {
+        guard (scalar("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'scans'") ?? 0) > 0 else { return nil }
+        var t: Double?
+        rows("SELECT max(coalesce(ended_at, started_at)) FROM scans") { st in t = st.optDouble(0) }
+        return t
+    }
+
+    private func loadScan() -> ScanResult? {
+        guard (scalar("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('scans', 'scan_items')") ?? 0) == 2 else { return nil }
+        var head: (Int64, Double, Double?)?
+        rows("SELECT id, started_at, ended_at FROM scans ORDER BY started_at DESC, id DESC LIMIT 1") { st in
+            head = (st.int(0), st.double(1), st.optDouble(2))
+        }
+        guard let head else { return nil }
+        var items: [ScanItem] = []
+        rows("""
+            SELECT id, app_id, app, asked, kind, title, detail, count, first_seen, last_seen, receiver, severity, found, evidence
+            FROM scan_items WHERE scan_id = ? ORDER BY id
+            """, [head.0]) { st in
+            items.append(ScanItem(
+                id: st.int(0), appId: st.string(1), app: st.string(2), asked: st.int(3) != 0, kind: st.string(4),
+                title: st.string(5), detail: st.text(6), count: st.optInt(7), firstSeen: st.optDouble(8),
+                lastSeen: st.optDouble(9), receiver: st.text(10), severity: Int(st.int(11)), found: st.int(12) != 0,
+                evidence: st.text(13)))
+        }
+        return ScanResult(id: head.0, startedAt: head.1, endedAt: head.2, items: items)
+    }
+
     private func loadSessions() -> [SessionInfo] {
         var out: [SessionInfo] = []
         rows("""
             SELECT s.id, s.app_id, s.app, s.mode, s.command, s.project, s.pid, s.started_at, s.ended_at,
                    (SELECT count(*) FROM flows f WHERE f.session_id = s.id),
-                   (SELECT coalesce(sum(f.req_wire_bytes), 0) FROM flows f WHERE f.session_id = s.id),
+                   (SELECT coalesce(sum(\(Reader.sent("f"))), 0) FROM flows f WHERE f.session_id = s.id AND f.kind NOT IN ('tls_fail', 'passthrough')),
                    (SELECT coalesce(max(f.max_severity), 0) FROM flows f WHERE f.session_id = s.id)
             FROM sessions s ORDER BY s.started_at DESC LIMIT 200
             """) { st in
@@ -377,7 +458,9 @@ final class Reader: @unchecked Sendable {
         f.vendor, f.kind, f.event, f.summary, f.method, f.host, f.path, f.status, f.error,
         coalesce(f.req_wire_bytes, 0), coalesce(f.res_wire_bytes, 0), f.finding_count, f.max_severity,
         CASE WHEN f.finding_count > 0 THEN (SELECT count(*) FROM findings x WHERE x.flow_id = f.id AND x.kind = 'secret') ELSE 0 END,
-        CASE WHEN f.finding_count > 0 THEN (SELECT count(DISTINCT coalesce(x.file_path, x.label)) FROM findings x WHERE x.flow_id = f.id AND x.kind IN ('file', 'diff')) ELSE 0 END
+        CASE WHEN f.finding_count > 0 THEN (SELECT count(DISTINCT coalesce(x.file_path, x.label)) FROM findings x WHERE x.flow_id = f.id AND x.kind IN ('file', 'diff')) ELSE 0 END,
+        \(Reader.sent("f")),
+        CASE WHEN f.finding_count > 0 THEN (SELECT count(*) FROM findings x WHERE x.flow_id = f.id AND x.kind = 'capability') ELSE 0 END
         """
 
     private func flowRow(_ st: Statement) -> FlowRow {
@@ -387,7 +470,7 @@ final class Reader: @unchecked Sendable {
             event: st.text(8), summary: st.text(9), method: st.string(10), host: st.string(11),
             path: st.string(12), status: st.optInt(13).map(Int.init), error: st.text(14),
             reqWire: st.int(15), resWire: st.int(16), findingCount: Int(st.int(17)), maxSeverity: Int(st.int(18)),
-            secretCount: Int(st.int(19)), fileCount: Int(st.int(20)))
+            secretCount: Int(st.int(19)), fileCount: Int(st.int(20)), sent: st.int(21), capabilityCount: Int(st.int(22)))
     }
 
     func flows(scope: Scope, onlyFindings: Bool, onlyNotAsked: Bool = false, limit: Int) -> [FlowRow] {
@@ -419,11 +502,11 @@ final class Reader: @unchecked Sendable {
             """, [id]) { st in
             let row = flowRow(st)
             result = FlowDetail(
-                row: row, scheme: st.string(21), port: st.optInt(22).map(Int.init), httpVersion: st.text(23),
-                reqHeaders: Headers.parse(st.text(24)), reqContentType: st.text(25), reqEncoding: st.text(26),
-                reqBody: st.data(27), reqTruncated: st.int(28) != 0, resHeaders: Headers.parse(st.text(29)),
-                resContentType: st.text(30), resBody: st.data(31), resBodyLength: Int(st.optInt(32) ?? 0),
-                view: st.text(33) ?? "", reqBodyLength: Int(st.optInt(34) ?? 0), findings: [])
+                row: row, scheme: st.string(23), port: st.optInt(24).map(Int.init), httpVersion: st.text(25),
+                reqHeaders: Headers.parse(st.text(26)), reqContentType: st.text(27), reqEncoding: st.text(28),
+                reqBody: st.data(29), reqTruncated: st.int(30) != 0, resHeaders: Headers.parse(st.text(31)),
+                resContentType: st.text(32), resBody: st.data(33), resBodyLength: Int(st.optInt(34) ?? 0),
+                view: st.text(35) ?? "", reqBodyLength: Int(st.optInt(36) ?? 0), findings: [])
         }
         guard var detail = result else { return nil }
         rows("SELECT id, kind, severity, rule, label, detail, file_path, start, end FROM findings WHERE flow_id = ? ORDER BY severity DESC, coalesce(start, 0)", [id]) { st in

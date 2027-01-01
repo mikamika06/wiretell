@@ -17,11 +17,12 @@ import SwiftUI
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
 
         let probe = Reader(path: dbPath)
-        let (maxTs, showcase): (Double?, Int64?) = probe.queue.sync {
+        let (maxTs, showcase, scanTs): (Double?, Int64?, Double?) = probe.queue.sync {
             _ = probe.check()
-            return (probe.maxTimestamp(), probe.showcaseFlow())
+            return (probe.maxTimestamp(), probe.showcaseFlow(), probe.latestScanTime())
         }
-        let store = Store(path: dbPath, fixedNow: (maxTs ?? Date().timeIntervalSince1970) + 120, persistent: false)
+        let firstRun = maxTs == nil
+        let store = Store(path: dbPath, fixedNow: (maxTs ?? scanTs ?? Date().timeIntervalSince1970) + 120, persistent: false)
         Store.shared = store
         store.loadNow()
         let flowId = args.flowId ?? showcase
@@ -34,6 +35,10 @@ import SwiftUI
         Task { @MainActor in
             for name in args.appearances {
                 let appearance = NSAppearance(named: name == "dark" ? .darkAqua : .aqua)!
+                if firstRun {
+                    await panel(store: store, appearance: appearance, drill: nil, to: "\(dir)/wiretell-firstrun-\(name).png")
+                    continue
+                }
                 await panel(store: store, appearance: appearance, drill: nil, to: "\(dir)/wiretell-panel-\(name).png")
                 if let flowApp {
                     await panel(store: store, appearance: appearance, drill: flowApp, to: "\(dir)/wiretell-panel-app-\(name).png")

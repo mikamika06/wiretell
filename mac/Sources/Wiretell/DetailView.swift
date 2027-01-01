@@ -116,11 +116,11 @@ struct DetailHeader: View {
 
     private var sentLine: String {
         if row.isOpaque { return "nothing decrypted" }
-        var s = Fmt.size(row.reqWire) + " on the wire"
-        if detail.reqBodyLength > 0 && Int64(detail.reqBodyLength) != row.reqWire {
-            s += " \u{00B7} \(Fmt.size(detail.reqBodyLength)) decoded"
+        var s = Fmt.size(row.sent)
+        if row.reqWire > 0 && Fmt.size(row.reqWire) != Fmt.size(row.sent) {
+            s += " \u{00B7} \(Fmt.size(row.reqWire)) on the wire"
+            if let e = detail.reqEncoding, !e.isEmpty { s += " (\(e))" }
         }
-        if let e = detail.reqEncoding, !e.isEmpty { s += " (\(e))" }
         if let ct = detail.reqContentType?.split(separator: ";").first { s += " \u{00B7} " + ct }
         return s
     }
@@ -171,8 +171,12 @@ struct DetailHeader: View {
                 }
             }
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 3) {
-                fact("Asked for", Intent.describe(kind: row.kind, vendor: row.vendor, method: row.method),
-                     color: row.intent == .notAsked ? .red : .primary)
+                if let cap = detail.findings.first(where: { $0.kind == "capability" }) {
+                    fact("Asked for", "No: " + cap.label, color: .red)
+                } else {
+                    fact("Asked for", Intent.describe(kind: row.kind, vendor: row.vendor, method: row.method),
+                         color: row.intent == .notAsked ? .red : .primary)
+                }
                 fact("App", appLine)
                 fact("Time", timeLine)
                 fact("Sent", sentLine)
@@ -243,7 +247,8 @@ struct FindingRow: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 60, alignment: .leading)
                 Text(finding.label)
-                    .foregroundStyle(finding.kind == "secret" || notAsked ? Color.red : Color.primary)
+                    .foregroundStyle(finding.kind == "signin" ? Color.secondary
+                                     : finding.kind == "secret" || finding.kind == "capability" || notAsked ? Color.red : Color.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .layoutPriority(1)

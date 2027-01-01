@@ -47,39 +47,75 @@ struct PanelOverview: View {
     @Environment(Store.self) private var store
     let open: (String) -> Void
 
+    private var snap: Snapshot { store.snapshot }
+
+    private var firstRun: Bool {
+        store.status == .missing || (store.status == .ready && !snap.hasCaptures && snap.scan == nil)
+    }
+
     private var answer: AttributedString {
-        let s = store.snapshot
-        guard s.answerYes else {
-            var a = AttributedString("No")
+        let s = snap
+        func lead(_ word: String) -> AttributedString {
+            var a = AttributedString(word)
             a.font = .system(size: 13, weight: .semibold)
+            return a
+        }
+        if s.answerYes {
+            var why: [String] = []
+            if s.answerRequests > 0 {
+                why.append("\(Fmt.plural(s.answerRequests, "request")) (\(Fmt.size(s.answerBytes))) to \(Fmt.plural(s.answerHosts, "host"))")
+            }
+            if s.answerSecrets > 0 {
+                why.append(Fmt.plural(s.answerSecrets, "secret") + (s.answerSecretsOnlyModel ? " inside the model request" : ""))
+            }
+            if let offer = s.answerOffer {
+                why.append(s.answerCalled > 0 ? "\(offer), \(s.answerCalled) called" : offer)
+            } else if s.answerCalled > 0 {
+                why.append("the cloud called \(Fmt.plural(s.answerCalled, "tool")) on this Mac")
+            }
+            if s.answerTls > 0 && s.answerRequests == 0 {
+                why.append("\(Fmt.plural(s.answerTls, "connection")) it would not let Wiretell read")
+            }
+            var a = lead("Yes")
+            a += AttributedString(": " + why.joined(separator: " \u{00B7} "))
+            a.foregroundColor = .red
+            return a
+        }
+        if let scan = s.scan, scan.yes {
+            var a = lead("Yes")
+            var text = ": \(scan.sentApps) of \(ScanResult.order.count) apps sent things you didn\u{2019}t ask for"
+            if scan.keyLike > 0 { text += " \u{00B7} " + Fmt.plural(Int(scan.keyLike), "key\u{2011}like string") }
+            a += AttributedString(text)
+            a.foregroundColor = .red
+            return a
+        }
+        if s.liveCantTell {
+            var a = lead("Can\u{2019}t tell")
+            a += AttributedString(": Wiretell saw \(Fmt.plural(s.passHosts, "host")) but could not read them (run \u{201C}wiretell trust\u{201D})")
+            return a
+        }
+        if s.hasCaptures {
+            var a = lead("No")
             a += AttributedString(s.periodRequests > 0 ? ": only requests you asked for" : ": nothing was sent")
             return a
         }
-        var why: [String] = []
-        if s.answerRequests > 0 {
-            why.append("\(Fmt.plural(s.answerRequests, "request")) (\(Fmt.size(s.answerBytes))) to \(Fmt.plural(s.answerHosts, "host"))")
+        if s.scan != nil {
+            var a = lead("No")
+            a += AttributedString(": nothing you didn\u{2019}t ask for was found in \(ScanResult.order.count) apps")
+            return a
         }
-        if s.answerSecrets > 0 { why.append(Fmt.plural(s.answerSecrets, "secret")) }
-        if s.answerTls > 0 && s.answerRequests == 0 {
-            why.append("\(Fmt.plural(s.answerTls, "connection")) it would not let Wiretell read")
-        }
-        var a = AttributedString("Yes")
-        a.font = .system(size: 13, weight: .semibold)
-        a += AttributedString(": " + why.joined(separator: " \u{00B7} "))
-        a.foregroundColor = .red
-        return a
+        return lead("No, nothing found")
     }
 
     private var subline: String {
-        let s = store.snapshot
+        let s = snap
+        if !s.hasCaptures, let scan = s.scan {
+            return "Scanned \(Fmt.dayTime(scan.startedAt, now: store.now).lowercasedFirst) \u{00B7} no app watched yet"
+        }
         var parts = [s.periodLabel, Fmt.plural(s.apps.count, "app")]
         let live = s.apps.filter { store.isRunning($0) }.count
         if live > 0 { parts.append("watching \(live)") }
         return parts.joined(separator: " \u{00B7} ")
-    }
-
-    private var hasData: Bool {
-        store.status == .ready && !store.snapshot.apps.isEmpty
     }
 
     var body: some View {
@@ -88,9 +124,10 @@ struct PanelOverview: View {
                 Text("Did your AI apps send anything you didn\u{2019}t ask for?")
                     .font(.system(size: 13, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
-                if hasData {
+                if store.status == .ready && !firstRun {
                     Text(answer)
                         .font(.system(size: 13))
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(subline)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
@@ -100,35 +137,27 @@ struct PanelOverview: View {
             .padding(.top, 14)
             .padding(.bottom, 10)
 
-            switch store.status {
-            case .missing:
-                PanelEmpty(title: "No captures yet",
-                           text: "Watch an app below, or run \u{201C}wiretell run claude\u{201D} in Terminal. Requests show up here as they leave the Mac.")
-            case .failed(let msg):
-                PanelEmpty(title: "Cannot read the capture store", text: "\(Fmt.path(store.path) ?? store.path): \(msg)")
-            case .loading:
-                Spacer()
-            case .ready:
-                if store.snapshot.apps.isEmpty {
-                    PanelEmpty(title: "Nothing captured yet",
-                               text: "Watch an app below, or run \u{201C}wiretell run claude\u{201D} in Terminal.")
-                } else {
+            if firstRun {
+                PanelFirstRun()
+            } else {
+                switch store.status {
+                case .failed(let msg):
+                    PanelEmpty(title: "Cannot read the capture store", text: "\(Fmt.path(store.path) ?? store.path): \(msg)")
+                case .loading, .missing:
+                    Spacer()
+                case .ready:
                     Divider().padding(.horizontal, 12)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 2) {
-                            ForEach(store.snapshot.apps) { app in
+                            if !snap.hasCaptures, let scan = snap.scan {
+                                ScanSection(scan: scan)
+                            }
+                            ForEach(snap.apps) { app in
                                 PanelAppRow(app: app, running: store.isRunning(app)) { open(app.appId) }
                             }
-                            if store.snapshot.scanCount > 0 {
-                                Text("Already Left This Mac")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.top, 8)
-                                Text("\(Fmt.plural(store.snapshot.scanCount, "item")) found in local caches by \u{201C}wiretell scan\u{201D}")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.red)
-                                    .padding(.horizontal, 10)
+                            if snap.hasCaptures, let scan = snap.scan {
+                                Divider().padding(.horizontal, 6).padding(.vertical, 6)
+                                ScanSection(scan: scan)
                             }
                         }
                         .padding(.horizontal, 6)
@@ -138,6 +167,128 @@ struct PanelOverview: View {
                 }
             }
         }
+    }
+}
+
+struct PanelFirstRun: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Text("Wiretell can read your AI apps\u{2019} local caches and logs to show what they already sent; nothing leaves this Mac.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 290)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                store.scan()
+            } label: {
+                if store.scanning {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Scanning\u{2026}")
+                    }
+                } else {
+                    Text("Scan This Mac")
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(store.scanning)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+struct ScanSection: View {
+    @Environment(Store.self) private var store
+    let scan: ScanResult
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Already Left This Mac")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                if store.snapshot.hasCaptures {
+                    Text("scanned " + Fmt.dayTime(scan.startedAt, now: store.now).lowercasedFirst)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+                Button(store.scanning ? "Scanning\u{2026}" : "Scan Again") { store.scan() }
+                    .controlSize(.small)
+                    .disabled(store.scanning)
+            }
+            ForEach(scan.groups) { g in
+                HStack(alignment: .top, spacing: 10) {
+                    AppIconView(appId: g.appId, size: 22)
+                        .padding(.top, 1)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(g.app)
+                            .font(.system(size: 12, weight: .medium))
+                        ForEach(g.found) { item in
+                            ScanItemRow(item: item)
+                        }
+                        if !g.clean.isEmpty {
+                            Text("checked, nothing found: " + g.cleanLine)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+    }
+}
+
+struct ScanItemRow: View {
+    let item: ScanItem
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Group {
+                if item.red {
+                    Circle().fill(Color.red)
+                } else {
+                    Circle().strokeBorder(Color.secondary.opacity(0.6), lineWidth: 1)
+                }
+            }
+            .frame(width: 6, height: 6)
+            .alignmentGuide(.firstTextBaseline) { d in d[.bottom] - 0.5 }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.head)
+                    .font(.system(size: 11))
+                    .foregroundStyle(item.red ? Color.red : Color.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let meta = item.meta {
+                    Text(meta)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                if let d = item.detail, !d.isEmpty {
+                    Text(d)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .help(item.tooltip)
     }
 }
 
@@ -205,16 +356,42 @@ struct PanelAppRow: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
-                    Text(Notable.asked(app))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Text(Notable.notAsked(app))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    if app.cantTell {
+                        Text("Can\u{2019}t tell: Wiretell saw \(Fmt.plural(app.passHosts.count, "host")) but could not read them")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Text("run \u{201C}wiretell trust\u{201D} so it can read them")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    } else {
+                        Text(Notable.asked(app))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Text(Notable.notAsked(app))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if let cap = Notable.capability(app) {
+                        Text(cap)
+                            .font(.system(size: 11))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .help(Notable.capabilityDetail(app) ?? "")
+                    }
+                    if let line = Notable.signin(app) {
+                        Text(line)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(line)
+                    }
                 }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
@@ -270,8 +447,35 @@ struct PanelAppFlows: View {
             .padding(.trailing, 14)
             .padding(.top, 10)
             VStack(alignment: .leading, spacing: 2) {
-                Text(Notable.asked(app))
-                Text(Notable.notAsked(app))
+                if app.cantTell {
+                    Text("Can\u{2019}t tell: Wiretell saw \(Fmt.plural(app.passHosts.count, "host")) but could not read them (run \u{201C}wiretell trust\u{201D})")
+                        .lineLimit(2)
+                } else {
+                    Text(Notable.asked(app))
+                    Text(Notable.notAsked(app))
+                }
+                if let cap = Notable.capability(app) {
+                    Text(cap)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let d = Notable.capabilityDetail(app) {
+                        Text(d)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if let line = Notable.signin(app) {
+                    Text(line)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let line = Notable.neutral(app) {
+                    Text(line)
+                }
+                if !app.passHosts.isEmpty {
+                    Text("not read, passed through untouched: " + Notable.hostList(app.passHosts))
+                }
             }
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
@@ -349,10 +553,10 @@ struct PanelFlowRow: View {
             }
             Spacer(minLength: 6)
             VStack(alignment: .trailing, spacing: 1) {
-                Text(row.isTLSFailure ? "refused" : row.isPassthrough ? "not read" : Fmt.size(row.reqWire))
+                Text(row.isTLSFailure ? "refused" : row.isPassthrough ? "not read" : Fmt.size(row.sent))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                FindingBadge(secrets: row.secretCount, files: row.fileCount, notAsked: row.intent == .notAsked)
+                FindingBadge(secrets: row.secretCount, files: row.fileCount, tools: row.capabilityCount, notAsked: row.intent == .notAsked)
             }
             .font(.system(size: 11))
         }
