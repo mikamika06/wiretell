@@ -92,6 +92,7 @@ pub struct Report {
 pub enum Shade {
     Plain,
     Grey,
+    Amber,
     Red,
 }
 
@@ -100,6 +101,7 @@ impl Shade {
         match self {
             Shade::Plain => "",
             Shade::Grey => "asked",
+            Shade::Amber => "cando",
             Shade::Red => "unasked",
         }
     }
@@ -136,13 +138,17 @@ pub fn build(conn: &Connection, sid: i64) -> Result<Report> {
         ),
     )];
     headline.push((Shade::Plain, format!("{n} requests · sent {} · received {}", human_bytes(sent as u64), human_bytes(recv as u64))));
-    let yes = sp.unasked_n > 0 || sp.secrets > 0 || sp.tls > 0;
+    let called = agg.iter().filter(|f| f.kind == "capability").count();
+    let yes = sp.unasked_n > 0 || sp.secrets > 0 || sp.tls > 0 || called > 0;
     let mut why: Vec<String> = Vec::new();
     if sp.unasked_n > 0 {
         why.push(format!("{} request{} ({}) to {} host{}", sp.unasked_n, if sp.unasked_n == 1 { "" } else { "s" }, human_bytes(sp.unasked_bytes as u64), sp.unasked_hosts, if sp.unasked_hosts == 1 { "" } else { "s" }));
     }
     if sp.secrets > 0 {
         why.push(format!("{} secret{}", sp.secrets, if sp.secrets == 1 { "" } else { "s" }));
+    }
+    if called > 0 {
+        why.push(format!("the cloud ran {} tool{} on this Mac", called, if called == 1 { "" } else { "s" }));
     }
     if sp.tls > 0 {
         why.push(format!("{} connection{} it would not let wiretell read", sp.tls, if sp.tls == 1 { "" } else { "s" }));
@@ -152,6 +158,19 @@ pub fn build(conn: &Connection, sid: i64) -> Result<Report> {
     } else {
         (Shade::Plain, "Sent anything you didn't ask for? No".to_string())
     });
+    let num = |l: &str| l.split_whitespace().find_map(|w| w.parse::<i64>().ok()).unwrap_or(0);
+    let mut can: Vec<String> = Vec::new();
+    if let Some(f) = agg.iter().filter(|f| f.kind == "access" && f.label.starts_with("offers")).max_by_key(|f| num(&f.label)) {
+        can.push(if called > 0 { f.label.clone() } else { format!("{} (none called)", f.label) });
+    }
+    for f in agg.iter().filter(|f| f.kind == "access" && !f.label.starts_with("offers")) {
+        if !can.contains(&f.label) {
+            can.push(f.label.clone());
+        }
+    }
+    if !can.is_empty() {
+        headline.push((Shade::Amber, format!("Can do more than you asked: {}", can.join(" · "))));
+    }
     headline.push((Shade::Grey, format!("Asked for: {} model and connector requests · {}", sp.asked_n, human_bytes(sp.asked_bytes as u64))));
     let proj = project.clone().unwrap_or_default();
     let files: Vec<String> = agg.iter().filter(|f| f.kind == "file" && f.unasked_flows < f.flows).map(|f| format!("{} ({})", f.label, f.detail)).collect();
@@ -205,7 +224,7 @@ pub fn build(conn: &Connection, sid: i64) -> Result<Report> {
         ));
         for f in ff {
             let ex = excerpt(&r.view, &f, &secrets);
-            let sh = if f.kind == "signin" { Shade::Grey } else if f.kind == "secret" || f.kind == "capability" || kind_shade(&r.kind) == Shade::Red { Shade::Red } else { Shade::Grey };
+            let sh = if f.kind == "signin" { Shade::Grey } else if f.kind == "access" { Shade::Amber } else if f.kind == "secret" || f.kind == "capability" || kind_shade(&r.kind) == Shade::Red { Shade::Red } else { Shade::Grey };
             fd.push((r.id, f.kind.clone(), f.label.clone(), sh, f.detail.clone().unwrap_or_default(), f.rule.clone(), ex));
         }
     }
@@ -239,6 +258,7 @@ pub fn markdown(r: &Report) -> String {
     for (h, n, b, k, sh) in &r.hosts {
         let tag = match sh {
             Shade::Grey => "asked for",
+            Shade::Amber => "can do more than asked",
             Shade::Red => "**not asked for**",
             Shade::Plain => "not asked for, expected",
         };
@@ -276,7 +296,7 @@ pub fn html(r: &Report) -> String {
         ul.head{{list-style:none;padding:0;margin:0}}ul.head li{{padding:3px 0}}\
         table{{border-collapse:collapse;width:100%}}td,th{{text-align:left;padding:4px 8px;border-bottom:1px solid color-mix(in srgb,CanvasText 10%,transparent);vertical-align:top}}\
         th{{font-weight:500;color:GrayText}}td.num{{text-align:right;font-variant-numeric:tabular-nums}}\
-        .unasked{{color:#d70015}}.asked{{color:GrayText}}\
+        .unasked{{color:#d70015}}.asked{{color:GrayText}}.cando{{color:#b25000}}@media(prefers-color-scheme:dark){{.cando{{color:#ff9f0a}}.unasked{{color:#ff453a}}}}\
         pre{{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;background:color-mix(in srgb,CanvasText 5%,transparent);padding:8px 10px;border-radius:6px;white-space:pre-wrap;word-break:break-all;margin:4px 0 12px}}\
         footer{{margin-top:32px;color:GrayText}}</style></head><body>",
         esc(&r.title)

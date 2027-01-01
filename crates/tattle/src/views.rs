@@ -27,6 +27,9 @@ impl Paint {
     pub fn grey(&self, s: &str) -> String {
         self.wrap("90", s)
     }
+    pub fn amber(&self, s: &str) -> String {
+        self.wrap("38;5;172", s)
+    }
     pub fn by_kind(&self, kind: &str, s: &str) -> String {
         match tone(kind) {
             Tone::Asked => self.grey(s),
@@ -259,6 +262,7 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
         secs(s.started_at, s.ended_at)
     )?;
     let yes = sp.unasked_n > 0 || sp.secrets > 0 || sp.tls > 0 || fa.iter().any(|f| f.kind == "capability");
+    let num = |l: &str| l.split_whitespace().find_map(|w| w.parse::<i64>().ok()).unwrap_or(0);
     let mut why: Vec<String> = Vec::new();
     if sp.unasked_n > 0 {
         why.push(format!("{} ({}) to {}", plural(sp.unasked_n, "request", "requests"), human_bytes(sp.unasked_bytes as u64), plural(sp.unasked_hosts, "host", "hosts")));
@@ -267,12 +271,9 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
         let only_model = fa.iter().filter(|f| f.kind == "secret").all(|f| f.unasked_flows == 0);
         why.push(if only_model { format!("{} inside the model request", plural(sp.secrets, "secret", "secrets")) } else { plural(sp.secrets, "secret", "secrets") });
     }
-    if let Some(f) = fa.iter().filter(|f| f.kind == "capability" && f.label.starts_with("offers")).max_by_key(|f| f.label.split_whitespace().find_map(|w| w.parse::<i64>().ok()).unwrap_or(0)) {
-        why.push(f.label.clone());
-    }
-    let called = fa.iter().filter(|f| f.kind == "capability" && f.label.starts_with("the cloud called")).count();
+    let called = fa.iter().filter(|f| f.kind == "capability").count();
     if called > 0 {
-        why.push(format!("the cloud called {} of them", called));
+        why.push(format!("the cloud ran {} on this Mac", plural(called as i64, "tool", "tools")));
     }
     if sp.tls > 0 && sp.unasked_n == 0 {
         why.push(format!("{} it would not let wiretell read", plural(sp.tls, "connection", "connections")));
@@ -285,6 +286,19 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
         "No".to_string()
     };
     writeln!(out, "  Sent anything you didn't ask for? {answer}")?;
+    let top_offer = fa.iter().filter(|f| f.kind == "access" && f.label.starts_with("offers")).max_by_key(|f| num(&f.label));
+    let mut can: Vec<String> = Vec::new();
+    if let Some(f) = top_offer {
+        can.push(if called > 0 { f.label.clone() } else { format!("{} (none called)", f.label) });
+    }
+    for f in fa.iter().filter(|f| f.kind == "access" && !f.label.starts_with("offers")) {
+        if !can.contains(&f.label) {
+            can.push(f.label.clone());
+        }
+    }
+    if !can.is_empty() {
+        writeln!(out, "  {}", p.amber(&format!("Can do more than you asked: {}", can.join(" · "))))?;
+    }
     let proj = s.project.as_deref().map(|x| home::tilde(std::path::Path::new(x))).unwrap_or_else(|| "the project".into());
     let w = hs.iter().map(|h| h.host.len()).max().unwrap_or(10).clamp(10, 40);
     let asked_hosts: Vec<&HostRow> = hs.iter().filter(|h| h.asked).collect();
@@ -370,12 +384,13 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
     if secrets.len() > 10 {
         writeln!(out, "  {}", p.red(&format!("… {} more secrets", secrets.len() - 10)))?;
     }
-    let num = |l: &str| l.split_whitespace().find_map(|w| w.parse::<i64>().ok()).unwrap_or(0);
-    let top_offer = fa.iter().filter(|f| f.kind == "capability" && f.label.starts_with("offers")).max_by_key(|f| num(&f.label)).map(|f| f.label.clone());
-    let caps: Vec<&FindingAgg> = fa.iter().filter(|f| f.kind == "capability" && (!f.label.starts_with("offers") || Some(&f.label) == top_offer.as_ref())).collect();
-    for f in caps.iter().take(6) {
-        let d = if f.detail.chars().count() > 140 { format!("{}…", f.detail.chars().take(139).collect::<String>()) } else { f.detail.clone() };
-        writeln!(out, "  {}", p.red(&format!("{}: {}", f.label, d)))?;
+    let clip = |d: &str| if d.chars().count() > 140 { format!("{}…", d.chars().take(139).collect::<String>()) } else { d.to_string() };
+    for f in fa.iter().filter(|f| f.kind == "capability").take(6) {
+        writeln!(out, "  {}", p.red(&format!("{}: {}", f.label, clip(&f.detail))))?;
+    }
+    let top_label = top_offer.map(|f| f.label.clone());
+    for f in fa.iter().filter(|f| f.kind == "access" && (!f.label.starts_with("offers") || Some(&f.label) == top_label.as_ref())).take(4) {
+        writeln!(out, "  {}", p.amber(&format!("{}: {}", f.label, clip(&f.detail))))?;
     }
     let signins: Vec<String> = fa.iter().filter(|f| f.kind == "signin").map(|f| f.detail.clone()).collect();
     if !signins.is_empty() {
@@ -406,7 +421,7 @@ pub fn print_log(conn: &Connection, session: Option<i64>, limit: i64, only_findi
 pub fn print_log_after(conn: &Connection, session: Option<i64>, limit: i64, only_findings: bool, kind: Option<&str>, after: Option<i64>) -> Result<i64> {
     let p = Paint::stdout();
     let mut sql = String::from(
-        "SELECT f.id, f.ts, s.app, f.kind, f.method, f.host, f.path, (COALESCE(LENGTH(f.req_body),0)+CASE WHEN INSTR(f.path,'?')>0 THEN LENGTH(f.path)-INSTR(f.path,'?') ELSE 0 END), f.status, COALESCE(f.summary, f.event, ''), f.finding_count, f.max_severity, f.error FROM flows f JOIN sessions s ON s.id = f.session_id WHERE 1=1",
+        "SELECT f.id, f.ts, s.app, f.kind, f.method, f.host, f.path, (COALESCE(LENGTH(f.req_body),0)+CASE WHEN INSTR(f.path,'?')>0 THEN LENGTH(f.path)-INSTR(f.path,'?') ELSE 0 END), f.status, COALESCE(f.summary, f.event, ''), f.finding_count, CASE WHEN EXISTS(SELECT 1 FROM findings x WHERE x.flow_id = f.id AND x.kind = 'access') AND NOT EXISTS(SELECT 1 FROM findings x WHERE x.flow_id = f.id AND x.kind NOT IN ('access','signin') AND x.severity > 0) THEN -1 ELSE f.max_severity END, f.error FROM flows f JOIN sessions s ON s.id = f.session_id WHERE 1=1",
     );
     if let Some(sid) = session {
         sql.push_str(&format!(" AND f.session_id = {sid}"));
@@ -438,6 +453,7 @@ pub fn print_log_after(conn: &Connection, session: Option<i64>, limit: i64, only
         let st = status.map(|s| s.to_string()).unwrap_or_else(|| if err.is_some() { "err".into() } else { "-".into() });
         let mark = match sev {
             0 => "  ".into(),
+            -1 => p.amber(&format!("◐ {nf}")),
             3 => p.red(&format!("● {nf}")),
             _ if asked(&kind) => p.grey(&format!("● {nf}")),
             _ => p.red(&format!("● {nf}")),
@@ -532,6 +548,7 @@ pub fn highlight(view: &str, fs: &[FlowFinding], p: &Paint, reveal: bool, asked_
                     skip_until = *e;
                 }
             }
+            Some((_, _, f)) if f.kind == "access" => out.push_str(&p.amber(&view[a..b])),
             Some(_) if asked_flow => out.push_str(&p.grey(&view[a..b])),
             Some(_) => out.push_str(&p.red(&view[a..b])),
             None => out.push_str(&view[a..b]),
@@ -581,6 +598,13 @@ pub fn show(conn: &Connection, id: i64, raw: bool, response: bool, reveal: bool)
         Tone::NotAsked => p.red(&format!("not asked for: {kind}")),
     };
     writeln!(out, "{verdict}")?;
+    let access: Vec<String> = conn
+        .prepare("SELECT DISTINCT label FROM findings WHERE flow_id = ?1 AND kind = 'access'")?
+        .query_map([id], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !access.is_empty() {
+        writeln!(out, "{}", p.amber(&format!("can do more than you asked: {}", access.join(" · "))))?;
+    }
     writeln!(
         out,
         "{}",

@@ -28,7 +28,7 @@ pub fn label(host: &str, path: &str) -> Option<Label> {
         }
         if p.contains("notifyservice/") {
             if method == "executeremotetools" {
-                return lab("other", "Gemini remote tools on this Mac");
+                return lab("device", "Gemini remote tools on this Mac");
             }
             return lab("app", "Gemini device registration");
         }

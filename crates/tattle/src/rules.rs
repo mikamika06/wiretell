@@ -85,6 +85,9 @@ pub fn request(host: &str, path: &str, view: &str) -> Vec<Finding> {
         });
         out.push(finding("identifier", 1, "apple-devicecheck", "Apple DeviceCheck token", format!("sent to {host}"), span.or_else(|| find(view, "device_token"))));
     }
+    if (host.ends_with("googleapis.com") || host.ends_with("google.com")) && p.to_ascii_lowercase().contains("notifyservice/") && !p.to_ascii_lowercase().ends_with("executeremotetools") {
+        out.push(finding("access", 2, "gemini-remote-control", "registers this Mac as a remote-control device", format!("Gemini can ask this Mac to run its bundled tools · {host}"), None));
+    }
     let mut seen: Vec<(String, String)> = Vec::new();
     for (start, key, val) in key_value_lines(view) {
         let v = val.trim_end();
@@ -180,7 +183,7 @@ fn device_tools(view: &str) -> Vec<Finding> {
         let names: Vec<&str> = view[body..end].lines().filter_map(|l| l.strip_prefix('[')).filter_map(|l| l.split(']').next()).collect();
         let span_end = view[..end].trim_end_matches('\n').len();
         out.push(finding(
-            "capability",
+            "access",
             2,
             "device-tools-offered",
             &format!("offers {} tools on this Mac to the cloud", names.len()),
@@ -380,7 +383,7 @@ mod tests {
         let view = "Claude desktop connects this Mac to the cloud as a remote device\ndevice_name: test-mac\n\n── connected folders (2) ──\n~/work\n~/notes\n\n── tools offered to the cloud (4) ──\n[device_list_dir] List a directory.\n  params: path\n[computer_left_click] Click.\n[computer_type] Type.\n[Claude_Browser__navigate] Go.\n\n── headers that carry data ──\nx: y\n";
         let f = request("bridge.claudeusercontent.com", "/devices/x/bridge", view);
         let c = f.iter().find(|x| x.rule == "device-tools-offered").unwrap();
-        assert_eq!((c.kind.as_str(), c.severity), ("capability", 2));
+        assert_eq!((c.kind.as_str(), c.severity), ("access", 2));
         assert_eq!(c.label, "offers 4 tools on this Mac to the cloud");
         assert_eq!(c.detail, "files and shell 1 · computer control 2 (clicks, typing) · browser 1 · connected folders: 2");
         let span = &view[c.start.unwrap()..c.end.unwrap()];
@@ -393,6 +396,15 @@ mod tests {
         assert_eq!(c.label, "the cloud called device_list_dir");
         assert_eq!(c.detail, "path: ~/work · recursive: true");
         assert_eq!(&view[c.start.unwrap()..c.end.unwrap()], "the cloud called device_list_dir on this Mac");
-        assert!(request("example.net", "/x", view).iter().all(|x| x.kind != "capability"));
+        assert!(request("example.net", "/x", view).iter().all(|x| x.kind != "capability" && x.kind != "access"));
+    }
+
+    #[test]
+    fn gemini_remote_control_is_access_and_tool_runs_are_not() {
+        let f = request("robinfrontend-pa.googleapis.com", "/$rpc/google.internal.notifyservice.v1.NotifyService/RegisterDevice", "x: 1\n");
+        assert!(f.iter().any(|x| x.kind == "access" && x.rule == "gemini-remote-control"));
+        let f = request("robinfrontend-pa.googleapis.com", "/$rpc/google.internal.notifyservice.v1.NotifyService/ExecuteRemoteTools", "x: 1\n");
+        assert!(f.iter().all(|x| x.kind != "access"));
+        assert!(request("example.com", "/notifyservice/RegisterDevice", "x: 1\n").iter().all(|x| x.kind != "access"));
     }
 }

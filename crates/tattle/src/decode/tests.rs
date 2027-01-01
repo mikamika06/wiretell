@@ -570,7 +570,7 @@ fn bridge_heartbeat_handshake_and_tool_results() {
     let text = serde_json::to_string(&serde_json::json!({"platform":"darwin","connectedFolders":[{"path":"/Users/someone/work"},{"path":"/Users/someone/notes"}]})).unwrap();
     let body = serde_json::json!({"jsonrpc":"2.0","id":42,"result":{"content":[{"type":"text","text":text}]}}).to_string();
     let d = ws("bridge.claudeusercontent.com", &body);
-    assert_eq!(d.kind, "mcp");
+    assert_eq!(d.kind, "device");
     assert!(d.view.starts_with("the cloud called get_device_info on this Mac (tool named from its answer)\ncall id: 42\n"));
     assert!(d.view.contains("── connected folders (2) ──\n~/work\n~/notes\n"));
     assert_eq!(summary(&d), "the cloud called get_device_info · sent back 2 connected folders");

@@ -326,5 +326,5 @@ fn called(v: &Value) -> Decoded {
     if !folders.is_empty() {
         summary.push_str(&format!(" · sent back {}", plural(folders.len(), "connected folder", "connected folders")));
     }
-    Decoded::new("anthropic", "mcp", "cloud tool call on this Mac", Some(summary), out)
+    Decoded::new("anthropic", "device", "cloud tool call on this Mac", Some(summary), out)
 }
