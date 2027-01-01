@@ -61,8 +61,8 @@ CREATE TABLE flows (
   ts REAL NOT NULL,            -- request start
   duration_ms REAL,
   app_id TEXT NOT NULL,
-  vendor TEXT NOT NULL,        -- anthropic | openai | google | opencode | github | other
-  kind TEXT NOT NULL,          -- model | telemetry | files | auth | update | other | tls_fail | ws
+  vendor TEXT NOT NULL,        -- company that receives it: anthropic | openai | google | opencode | github | datadog | sentry | statsig | segment | … | other
+  kind TEXT NOT NULL,          -- model | telemetry | config | mcp | files | auth | update | other | tls_fail  (WebSocket messages: method WS)
   event TEXT,                  -- short decoder label: "messages", "statsig tengu_startup", "responses"
   summary TEXT,                -- one line for lists: "claude-opus · 3 messages · 2 tool results"
   method TEXT NOT NULL, scheme TEXT NOT NULL, host TEXT NOT NULL, port INTEGER, path TEXT NOT NULL,

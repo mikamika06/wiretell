@@ -2,7 +2,6 @@ use crate::capture::{FlowRecord, RES_CAP};
 use crate::store::now;
 use crate::writer::Msg;
 use bytes::Bytes;
-use futures::Stream;
 use http_body_util::{BodyExt, Full};
 use hudsucker::hyper::body::Body as _;
 use hudsucker::hyper::{Method, Request, Response, StatusCode};
@@ -119,7 +118,7 @@ impl HttpHandler for Tap {
             done: false,
             status: Some(parts.status.as_u16()),
         };
-        Response::from_parts(parts, Body::from_stream(tee))
+        Response::from_parts(parts, Body::from(http_body_util::combinators::BoxBody::new(tee)))
     }
 
     async fn handle_error(&mut self, _ctx: &HttpContext, err: hudsucker::hyper_util::client::legacy::Error) -> Response<Body> {
@@ -221,48 +220,55 @@ impl Tee {
 
 impl Drop for Tee {
     fn drop(&mut self) {
-        self.finish(Some("response not read to the end by the client".into()));
+        self.finish(None);
     }
 }
 
-impl Stream for Tee {
-    type Item = Result<Bytes, hudsucker::Error>;
+impl hudsucker::hyper::body::Body for Tee {
+    type Data = Bytes;
+    type Error = hudsucker::Error;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        loop {
-            let polled = {
-                let this = &mut *self;
-                Pin::new(&mut this.body).poll_frame(cx)
-            };
-            match polled {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(None) => {
-                    self.finish(None);
-                    return Poll::Ready(None);
-                }
-                Poll::Ready(Some(Err(e))) => {
-                    let msg = e.to_string();
-                    self.finish(Some(msg));
-                    return Poll::Ready(Some(Err(e)));
-                }
-                Poll::Ready(Some(Ok(frame))) => {
-                    if let Ok(data) = frame.into_data() {
-                        let this = &mut *self;
-                        this.wire += data.len() as u64;
-                        if this.buf.len() < RES_CAP {
-                            let room = RES_CAP - this.buf.len();
-                            this.buf.extend_from_slice(&data[..data.len().min(room)]);
-                            if data.len() > room {
-                                this.truncated = true;
-                            }
-                        } else {
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<hudsucker::hyper::body::Frame<Bytes>, Self::Error>>> {
+        let polled = {
+            let this = &mut *self;
+            Pin::new(&mut this.body).poll_frame(cx)
+        };
+        match polled {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(None) => {
+                self.finish(None);
+                Poll::Ready(None)
+            }
+            Poll::Ready(Some(Err(e))) => {
+                let msg = e.to_string();
+                self.finish(Some(msg));
+                Poll::Ready(Some(Err(e)))
+            }
+            Poll::Ready(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    let this = &mut *self;
+                    this.wire += data.len() as u64;
+                    if this.buf.len() < RES_CAP {
+                        let room = RES_CAP - this.buf.len();
+                        this.buf.extend_from_slice(&data[..data.len().min(room)]);
+                        if data.len() > room {
                             this.truncated = true;
                         }
-                        return Poll::Ready(Some(Ok(data)));
+                    } else {
+                        this.truncated = true;
                     }
                 }
+                Poll::Ready(Some(Ok(frame)))
             }
         }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hudsucker::hyper::body::SizeHint {
+        self.body.size_hint()
     }
 }
 

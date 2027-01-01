@@ -42,7 +42,14 @@ pub fn header<'a>(h: &'a [(String, String)], name: &str) -> Option<&'a str> {
 }
 
 pub fn decompress(data: &[u8], encoding: Option<&str>, cap: usize) -> (Vec<u8>, bool) {
-    let enc = encoding.unwrap_or("").trim().to_ascii_lowercase();
+    let mut enc = encoding.unwrap_or("").trim().to_ascii_lowercase();
+    if enc.is_empty() || enc == "identity" {
+        if data.starts_with(&[0x1f, 0x8b]) {
+            enc = "gzip".into();
+        } else if data.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+            enc = "zstd".into();
+        }
+    }
     let mut out = Vec::new();
     let res: std::io::Result<()> = match enc.as_str() {
         "gzip" | "x-gzip" => {

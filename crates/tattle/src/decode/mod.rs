@@ -92,8 +92,18 @@ fn is_telemetry_path(host: &str, path: &str) -> bool {
 }
 
 fn is_auth_path(path: &str) -> bool {
-    let p = path.to_ascii_lowercase();
-    p.contains("oauth") || p.contains("/token") || p.contains("/auth/") || p.contains("/login") || p.contains("/session")
+    let p = path.split('?').next().unwrap_or("").to_ascii_lowercase();
+    p.ends_with("/token") || p.contains("/oauth/token") || p.contains("/oauth2/") || p.contains("/auth/") || p.contains("/login") || p.ends_with("/session") || p.contains("/authorize") || p.contains("/refresh")
+}
+
+fn is_mcp(path: &str, body: &[u8]) -> bool {
+    let p = path.split('?').next().unwrap_or("").to_ascii_lowercase();
+    p.ends_with("/mcp") || p.contains("/mcp/") || p.ends_with("/sse") || (body.len() < 1_000_000 && body.windows(9).take(200).any(|w| w == b"\"jsonrpc\""))
+}
+
+fn is_config_path(path: &str) -> bool {
+    let p = path.split('?').next().unwrap_or("").to_ascii_lowercase();
+    p.contains("/eval/") || p.contains("/bootstrap") || p.contains("/initialize") || p.contains("feature") || p.contains("/flags") || p.contains("/settings") || p.contains("/experiments") || p.contains("/config")
 }
 
 fn is_update_path(host: &str, path: &str) -> bool {
@@ -132,8 +142,12 @@ pub fn decode(inp: &Input) -> Decoded {
 }
 
 pub fn classify(inp: &Input) -> String {
-    if is_telemetry_path(inp.host, inp.path) {
+    if is_mcp(inp.path, inp.body) {
+        "mcp".into()
+    } else if is_telemetry_path(inp.host, inp.path) {
         "telemetry".into()
+    } else if is_config_path(inp.path) {
+        "config".into()
     } else if is_auth_path(inp.path) {
         "auth".into()
     } else if is_update_path(inp.host, inp.path) {

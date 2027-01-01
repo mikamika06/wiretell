@@ -130,7 +130,9 @@ pub fn process(rec: &FlowRecord, detector: &Detector) -> (decode::Decoded, Vec<u
             d.view = d2.view;
         }
     }
-    let findings = if d.view.is_empty() { Vec::new() } else { detector.scan(&d.view) };
+    let mut findings = if d.view.is_empty() { Vec::new() } else { detector.scan(&d.view) };
+    findings.extend(crate::rules::request(&rec.host, &rec.path, &d.view));
+    findings.sort_by_key(|f| f.start.unwrap_or(usize::MAX));
     (d, body, truncated, findings)
 }
 
@@ -210,6 +212,10 @@ fn update_response(conn: &Connection, id: i64, status: Option<u16>, res_body: &[
         "UPDATE flows SET status = COALESCE(?2, status), res_body = ?3, res_wire_bytes = ?4, duration_ms = ?5, error = COALESCE(?6, error) WHERE id = ?1",
         params![id, status, body, wire as i64, duration_ms, error],
     )?;
+    let path: String = conn.query_row("SELECT path FROM flows WHERE id = ?1", [id], |r| r.get(0)).unwrap_or_default();
+    if let Some(note) = crate::rules::response_note(&path, &body) {
+        conn.execute("UPDATE flows SET summary = COALESCE(summary || ' · ', '') || ?2 WHERE id = ?1", params![id, note])?;
+    }
     Ok(())
 }
 

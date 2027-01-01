@@ -4,6 +4,8 @@ mod decode;
 mod detect;
 mod home;
 mod proxy;
+mod report;
+mod rules;
 mod run;
 mod store;
 mod views;
@@ -66,6 +68,20 @@ enum Cmd {
         #[arg(short, long, help = "Only this kind: model, telemetry, auth, files, update, other, tls_fail")]
         kind: Option<String>,
     },
+    #[command(about = "Follow new requests live (Ctrl-C to stop)")]
+    Watch {
+        #[arg(short, long, help = "Only requests with findings")]
+        findings: bool,
+    },
+    #[command(about = "Write a Markdown or HTML report of a session")]
+    Report {
+        #[arg(short, long)]
+        session: Option<i64>,
+        #[arg(long)]
+        html: bool,
+        #[arg(short, long, help = "Write to this file instead of stdout")]
+        out: Option<PathBuf>,
+    },
     #[command(about = "List sessions")]
     Sessions {
         #[arg(short = 'n', long, default_value_t = 20)]
@@ -125,6 +141,28 @@ fn real_main(cli: Cli) -> Result<i32> {
             let conn = store::open(&home::db())?;
             let sid = views::resolve_session(&conn, session, last)?;
             views::print_log(&conn, sid, limit, findings, kind.as_deref())?;
+            Ok(0)
+        }
+        Cmd::Watch { findings } => {
+            let conn = store::open(&home::db())?;
+            views::watch(&conn, findings)?;
+            Ok(0)
+        }
+        Cmd::Report { session, html, out } => {
+            let conn = store::open(&home::db())?;
+            let sid = match session {
+                Some(s) => s,
+                None => store::last_session_id(&conn)?.ok_or_else(|| anyhow::anyhow!("no sessions yet"))?,
+            };
+            let r = report::build(&conn, sid)?;
+            let text = if html { report::html(&r) } else { report::markdown(&r) };
+            match out {
+                Some(p) => {
+                    std::fs::write(&p, text)?;
+                    eprintln!("wrote {}", p.display());
+                }
+                None => print!("{text}"),
+            }
             Ok(0)
         }
         Cmd::Sessions { limit } => {

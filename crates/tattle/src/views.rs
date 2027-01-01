@@ -205,6 +205,10 @@ pub fn resolve_session(conn: &Connection, s: Option<i64>, last: bool) -> Result<
 }
 
 pub fn print_log(conn: &Connection, session: Option<i64>, limit: i64, only_findings: bool, kind: Option<&str>) -> Result<()> {
+    print_log_after(conn, session, limit, only_findings, kind, None).map(|_| ())
+}
+
+pub fn print_log_after(conn: &Connection, session: Option<i64>, limit: i64, only_findings: bool, kind: Option<&str>, after: Option<i64>) -> Result<i64> {
     let p = Paint::stdout();
     let mut sql = String::from(
         "SELECT f.id, f.ts, s.app, f.kind, f.method, f.host, f.path, LENGTH(f.req_body), f.status, COALESCE(f.summary, f.event, ''), f.finding_count, f.max_severity, f.error FROM flows f JOIN sessions s ON s.id = f.session_id WHERE 1=1",
@@ -214,6 +218,9 @@ pub fn print_log(conn: &Connection, session: Option<i64>, limit: i64, only_findi
     }
     if only_findings {
         sql.push_str(" AND f.finding_count > 0");
+    }
+    if let Some(a) = after {
+        sql.push_str(&format!(" AND f.id > {a}"));
     }
     if let Some(k) = kind {
         sql.push_str(&format!(" AND f.kind = '{}'", k.replace('\'', "")));
@@ -226,6 +233,7 @@ pub fn print_log(conn: &Connection, session: Option<i64>, limit: i64, only_findi
         })?
         .collect::<Result<_, _>>()?;
     rows.reverse();
+    let last = rows.last().map(|r| r.0).unwrap_or(after.unwrap_or(0));
     let mut out = std::io::stdout().lock();
     for (id, ts, app, kind, method, host, path, size, status, summary, nf, sev, err) in rows {
         let t = chrono::DateTime::from_timestamp(ts as i64, 0)
@@ -256,7 +264,17 @@ pub fn print_log(conn: &Connection, session: Option<i64>, limit: i64, only_findi
             p.dim(&summ)
         )?;
     }
-    Ok(())
+    out.flush()?;
+    Ok(last)
+}
+
+pub fn watch(conn: &Connection, only_findings: bool) -> Result<()> {
+    let mut last: i64 = conn.query_row("SELECT COALESCE(MAX(id),0) FROM flows", [], |r| r.get(0))?;
+    last = print_log_after(conn, None, 20, only_findings, None, Some(last - 20).filter(|x| *x > 0).or(Some(0)))?.max(last);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        last = print_log_after(conn, None, 500, only_findings, None, Some(last))?;
+    }
 }
 
 pub struct FlowFinding {

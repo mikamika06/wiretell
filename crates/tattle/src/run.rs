@@ -113,10 +113,20 @@ pub fn run(o: RunOpts) -> Result<i32> {
     let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
     let running = rt.block_on(proxy::start(listener, writer.sender()))?;
     store::update_session_port(&conn, sid, running.port as i64, None)?;
-    let mut command = std::process::Command::new(&o.cmd[0]);
-    command.args(&o.cmd[1..]);
+    let mut argv = o.cmd.clone();
+    if app_id == "opencode" && !argv.iter().any(|a| a == "--standalone" || a == "--server" || a.starts_with("--server=")) {
+        let pos = argv.iter().position(|a| Path::new(a).file_name().and_then(|s| s.to_str()).map(|s| s.starts_with("opencode")).unwrap_or(false)).map(|i| i + 1).unwrap_or(1);
+        argv.insert(pos, "--standalone".into());
+    }
+    let mut command = std::process::Command::new(&argv[0]);
+    command.args(&argv[1..]);
     command.envs(proxy_env(running.port));
     command.env("TATTLE_SESSION", sid.to_string());
+    if !o.quiet {
+        let p = views::Paint::stderr();
+        let proj = project.as_deref().map(|x| format!(" · files matched against {}", home::tilde(x))).unwrap_or_default();
+        eprintln!("{}", p.dim(&format!("tattle: recording {} (session {sid}{proj}) · details after it exits", info.name)));
+    }
     let mut child = command.spawn().with_context(|| format!("could not start {}", o.cmd[0]))?;
     unsafe {
         libc::signal(libc::SIGINT, libc::SIG_IGN);
