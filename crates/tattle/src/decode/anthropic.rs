@@ -1,19 +1,108 @@
 use super::render::{render_string, render_value};
-use super::{Decoded, Input, count_names, human_bytes};
+use super::{Decoded, Input, Label, context_notes, count_names, events, human_bytes, lab, lab_v, path_only, plural, render_tool_defs, section, telemetry, tool_name};
 use serde_json::Value;
 
-pub fn decode(inp: &Input, json: Option<&Value>) -> Option<Decoded> {
-    let host = inp.host.to_ascii_lowercase();
-    if !(host.ends_with("anthropic.com") || host.ends_with("claude.ai") || host.ends_with("claude.com")) {
+fn is_anthropic(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    h.ends_with("anthropic.com") || h.ends_with("claude.ai") || h.ends_with("claude.com") || h.ends_with("claudeusercontent.com")
+}
+
+pub fn label(host: &str, path: &str) -> Option<Label> {
+    if !is_anthropic(host) {
         return None;
     }
-    let path = inp.path.split('?').next().unwrap_or("");
+    let h = host.to_ascii_lowercase();
+    let p = path.to_ascii_lowercase();
+    if h == "s-cdn.anthropic.com" {
+        return lab_v("telemetry", "Sift script", "sift");
+    }
+    if h.starts_with("bridge.") {
+        return lab("other", "remote device bridge");
+    }
+    if h.starts_with("mcp-proxy.") {
+        return lab("mcp", "connector via Anthropic");
+    }
+    if p.ends_with("/v1/messages") || p.ends_with("/count_tokens") || p.contains("/completion") || p.ends_with("/chat_conversations") {
+        return None;
+    }
+    if p.contains("event_logging") {
+        return lab("telemetry", "event_logging");
+    }
+    if p.contains("/landfill") {
+        return lab_v("telemetry", "Sentry errors via claude.ai", "sentry");
+    }
+    if p.ends_with("/api/v2/rum") {
+        return lab_v("telemetry", "Datadog RUM via claude.ai", "datadog");
+    }
+    if p.contains("device_check_token") {
+        return lab("telemetry", "device check token");
+    }
+    if p.contains("/api/eval/") {
+        return lab("config", "GrowthBook flags");
+    }
+    if p.contains("/desktop/features") {
+        return lab("config", "GrowthBook features");
+    }
+    if p.contains("/claude_cli/bootstrap") {
+        return lab("config", "bootstrap");
+    }
+    if p.contains("claude_code_grove") {
+        return lab("config", "training-consent state");
+    }
+    if p.contains("claude_code_penguin_mode") {
+        return lab("config", "penguin mode flag");
+    }
+    if p.contains("/frame/contract") {
+        return lab("config", "frame contract");
+    }
+    if p.contains("/oauth/account/settings") || p.ends_with("/account_settings") {
+        return lab("config", "account settings");
+    }
+    if p.contains("/mcp_servers") || p.contains("/directory/server-urls") {
+        return lab("config", "connector list");
+    }
+    if p.contains("/plugins") || p.contains("/marketplaces") || p.contains("/skills") {
+        return lab("config", "plugins and skills");
+    }
+    if p.contains("/update") || h.starts_with("downloads.") || h.starts_with("releases.") {
+        return lab("update", "update check");
+    }
+    if p.contains("/oauth/token") {
+        return lab("auth", "token refresh");
+    }
+    None
+}
+
+pub fn decode(inp: &Input, json: Option<&Value>) -> Option<Decoded> {
+    if !is_anthropic(inp.host) {
+        return None;
+    }
+    let path = path_only(inp.path);
+    let p = path.to_ascii_lowercase();
+    if p.contains("/landfill") {
+        let s = std::str::from_utf8(inp.body).ok()?;
+        return Some(telemetry::sentry(s, Some(&telemetry::via(inp.host))));
+    }
+    if p.ends_with("/api/v2/rum") {
+        return telemetry::rum(inp, json);
+    }
     let v = json?;
-    if path.ends_with("/v1/messages") || path.ends_with("/v1/messages/count_tokens") || path.contains("/completion") {
+    if p.ends_with("/v1/messages") || p.ends_with("/v1/messages/count_tokens") {
         return Some(messages(inp, v, path));
     }
-    if path.contains("event_logging") {
-        return Some(event_logging(v));
+    if p.contains("/chat_conversations/") && (p.ends_with("/completion") || p.ends_with("/retry_completion")) {
+        return Some(claude_ai_completion(inp, v));
+    }
+    if p.contains("event_logging") {
+        return Some(event_logging(inp, v));
+    }
+    if p.contains("/api/eval/") {
+        return Some(growthbook(v));
+    }
+    if p.contains("device_check_token") {
+        let mut out = String::new();
+        render_value(v, "", &mut out, 0);
+        return Some(Decoded::new("anthropic", "telemetry", "device check token", Some(format!("device check token · {}", human_bytes(inp.body.len() as u64))), out));
     }
     None
 }
@@ -22,7 +111,14 @@ fn block_text(b: &Value) -> Option<&str> {
     b.get("text").and_then(|t| t.as_str())
 }
 
-fn render_content(c: &Value, out: &mut String, tool_results: &mut usize, tool_uses: &mut Vec<String>, images: &mut usize) {
+struct Acc {
+    tool_results: usize,
+    tool_uses: Vec<String>,
+    images: usize,
+    added: Vec<String>,
+}
+
+fn render_content(c: &Value, out: &mut String, acc: &mut Acc) {
     match c {
         Value::String(s) => {
             out.push_str(s);
@@ -40,26 +136,26 @@ fn render_content(c: &Value, out: &mut String, tool_results: &mut usize, tool_us
                     }
                     "tool_use" | "server_tool_use" => {
                         let name = b.get("name").and_then(|n| n.as_str()).unwrap_or("?");
-                        tool_uses.push(name.to_string());
+                        acc.tool_uses.push(name.to_string());
                         out.push_str(&format!("[tool call: {name}]\n"));
                         if let Some(i) = b.get("input") {
                             render_value(i, "input", out, 1);
                         }
                     }
                     "tool_result" => {
-                        *tool_results += 1;
+                        acc.tool_results += 1;
                         out.push_str("[tool result]\n");
                         match b.get("content") {
                             Some(Value::String(s)) => {
                                 out.push_str(s);
                                 out.push('\n');
                             }
-                            Some(inner @ Value::Array(_)) => render_content(inner, out, tool_results, tool_uses, images),
+                            Some(inner @ Value::Array(_)) => render_content(inner, out, acc),
                             _ => {}
                         }
                     }
                     "image" | "document" => {
-                        *images += 1;
+                        acc.images += 1;
                         let src = b.get("source");
                         let mt = src.and_then(|s| s.get("media_type")).and_then(|m| m.as_str()).unwrap_or("");
                         let data_len = src.and_then(|s| s.get("data")).and_then(|d| d.as_str()).map(|d| d.len()).unwrap_or(0);
@@ -81,8 +177,17 @@ fn render_content(c: &Value, out: &mut String, tool_results: &mut usize, tool_us
                         }
                     }
                     "tool_addition" => {
-                        let name = b.pointer("/tool/definition/name").and_then(|n| n.as_str()).unwrap_or("?");
+                        let def = b.pointer("/tool/definition").unwrap_or(&Value::Null);
+                        let name = def.get("name").and_then(|n| n.as_str()).unwrap_or("?");
+                        acc.added.push(name.to_string());
                         out.push_str(&format!("[tool added: {name}]\n"));
+                        if let Some(d) = def.get("description").and_then(|d| d.as_str()) {
+                            out.push_str(d);
+                            out.push('\n');
+                        }
+                        if let Some(s) = def.get("input_schema") {
+                            render_value(s, "input_schema", out, 1);
+                        }
                     }
                     _ => {
                         render_value(b, ty, out, 1);
@@ -94,36 +199,52 @@ fn render_content(c: &Value, out: &mut String, tool_results: &mut usize, tool_us
     }
 }
 
+fn collect_texts<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+    match v {
+        Value::String(s) => out.push(s),
+        Value::Array(a) => {
+            for b in a {
+                if b.get("type").and_then(|t| t.as_str()) == Some("tool_result") {
+                    continue;
+                }
+                if let Some(t) = b.get("text").and_then(|t| t.as_str()) {
+                    out.push(t);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn messages(inp: &Input, v: &Value, path: &str) -> Decoded {
     let model = v.get("model").and_then(|m| m.as_str()).unwrap_or("?").to_string();
     let mut out = String::new();
     let msgs = v.get("messages").and_then(|m| m.as_array());
     let n = msgs.map(|m| m.len()).unwrap_or(0);
-    let tools = v.get("tools").and_then(|t| t.as_array()).map(|t| t.len()).unwrap_or(0);
+    let tools: Vec<&Value> = v.get("tools").and_then(|t| t.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
     let thread = v.pointer("/thread/type").and_then(|t| t.as_str());
     out.push_str(&format!("model: {model}\n"));
     if let Some(t) = thread {
         out.push_str(&format!("thread: {t}\n"));
+        if let Some(prev) = v.pointer("/thread/previous_message_id").and_then(|x| x.as_str()) {
+            out.push_str(&format!("thread.previous_message_id: {prev}\n"));
+        }
     }
-    if tools > 0 {
-        let names: Vec<String> = v
-            .get("tools")
-            .and_then(|t| t.as_array())
-            .map(|a| a.iter().filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from)).collect())
-            .unwrap_or_default();
-        out.push_str(&format!("tools ({tools}): {}\n", names.join(", ")));
+    if !tools.is_empty() {
+        let names: Vec<String> = tools.iter().map(|t| tool_name(t)).collect();
+        out.push_str(&format!("tools ({}): {}\n", tools.len(), names.join(", ")));
     }
-    let mut tool_results = 0usize;
-    let mut tool_uses = Vec::new();
-    let mut images = 0usize;
+    let mut acc = Acc { tool_results: 0, tool_uses: Vec::new(), images: 0, added: Vec::new() };
+    let mut texts: Vec<&str> = Vec::new();
     if let Some(sys) = v.get("system") {
         out.push_str("\n── system ──\n");
+        collect_texts(sys, &mut texts);
         match sys {
             Value::String(s) => {
                 out.push_str(s);
                 out.push('\n');
             }
-            other => render_content(other, &mut out, &mut tool_results, &mut tool_uses, &mut images),
+            other => render_content(other, &mut out, &mut acc),
         }
     }
     if let Some(msgs) = msgs {
@@ -131,40 +252,47 @@ fn messages(inp: &Input, v: &Value, path: &str) -> Decoded {
             let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("?");
             out.push_str(&format!("\n── {role} ──\n"));
             if let Some(c) = m.get("content") {
-                render_content(c, &mut out, &mut tool_results, &mut tool_uses, &mut images);
+                if role != "assistant" {
+                    collect_texts(c, &mut texts);
+                }
+                render_content(c, &mut out, &mut acc);
             }
         }
     }
-    out.push_str("\n── request metadata ──\n");
+    section(&mut out, "request metadata");
     for (k, val) in v.as_object().into_iter().flatten() {
         if matches!(k.as_str(), "model" | "messages" | "system" | "tools" | "thread") {
             continue;
         }
         render_string_or_value(val, k, &mut out);
     }
+    render_tool_defs(&tools, &mut out);
     let event = if path.ends_with("count_tokens") { "count_tokens" } else { "messages" };
     let mut parts = vec![short_model(&model)];
-    if thread == Some("continue") {
-        parts.push("continues thread".into());
+    match thread {
+        Some("continue") => parts.push("continues thread".into()),
+        Some("create") => parts.push("new thread".into()),
+        _ => {}
     }
-    parts.push(format!("{n} message{}", if n == 1 { "" } else { "s" }));
-    if tool_results > 0 {
-        parts.push(format!("{tool_results} tool result{}", if tool_results == 1 { "" } else { "s" }));
+    let notes = context_notes(texts.into_iter());
+    if !notes.is_empty() {
+        parts.push(format!("sends {}", notes.join(", ")));
     }
-    if !tool_uses.is_empty() {
-        parts.push(format!("calls: {}", count_names(&tool_uses, 4)));
+    parts.push(plural(n, "message", "messages"));
+    if acc.tool_results > 0 {
+        parts.push(plural(acc.tool_results, "tool result", "tool results"));
     }
-    if images > 0 {
-        parts.push(format!("{images} attachment{}", if images == 1 { "" } else { "s" }));
+    if !acc.tool_uses.is_empty() {
+        parts.push(format!("calls: {}", count_names(&acc.tool_uses, 4)));
+    }
+    if !acc.added.is_empty() {
+        parts.push(format!("adds {}", plural(acc.added.len(), "tool", "tools")));
+    }
+    if acc.images > 0 {
+        parts.push(plural(acc.images, "attachment", "attachments"));
     }
     parts.push(human_bytes(inp.body.len() as u64));
-    Decoded {
-        vendor: "anthropic".into(),
-        kind: "model".into(),
-        event: Some(event.into()),
-        summary: Some(parts.join(" · ")),
-        view: out,
-    }
+    Decoded::new("anthropic", "model", event, Some(parts.join(" · ")), out)
 }
 
 fn render_string_or_value(v: &Value, k: &str, out: &mut String) {
@@ -178,30 +306,124 @@ pub fn short_model(m: &str) -> String {
     m.trim_start_matches("claude-").to_string()
 }
 
-fn event_logging(v: &Value) -> Decoded {
-    let events = v.get("events").and_then(|e| e.as_array());
-    let mut names = Vec::new();
+fn claude_ai_completion(inp: &Input, v: &Value) -> Decoded {
     let mut out = String::new();
-    if let Some(evs) = events {
-        for (i, e) in evs.iter().enumerate() {
-            let name = e
-                .pointer("/event_data/event_name")
-                .and_then(|n| n.as_str())
-                .or_else(|| e.get("event_type").and_then(|n| n.as_str()))
-                .unwrap_or("?")
-                .to_string();
-            out.push_str(&format!("\n── event {i}: {name} ──\n"));
-            render_value(e, "", &mut out, 1);
-            names.push(name);
+    let model = v.get("model").and_then(|m| m.as_str()).unwrap_or("");
+    if !model.is_empty() {
+        out.push_str(&format!("model: {model}\n"));
+    }
+    let prompt = v.get("prompt").and_then(|p| p.as_str()).unwrap_or("");
+    out.push_str("\n── prompt ──\n");
+    out.push_str(prompt);
+    out.push('\n');
+    let atts = v.get("attachments").and_then(|a| a.as_array()).cloned().unwrap_or_default();
+    let mut names = Vec::new();
+    for a in &atts {
+        let name = a.get("file_name").and_then(|n| n.as_str()).unwrap_or("attachment");
+        let size = a.get("file_size").and_then(|n| n.as_u64());
+        names.push(name.to_string());
+        out.push_str(&format!("\n── attachment: {name}{} ──\n", size.map(|s| format!(" ({})", human_bytes(s))).unwrap_or_default()));
+        if let Some(t) = a.get("extracted_content").and_then(|t| t.as_str()) {
+            out.push_str(t);
+            if !t.ends_with('\n') {
+                out.push('\n');
+            }
         }
+        for (k, val) in a.as_object().into_iter().flatten() {
+            if !matches!(k.as_str(), "file_name" | "extracted_content") {
+                render_string_or_value(val, k, &mut out);
+            }
+        }
+    }
+    let files = v.get("files").and_then(|f| f.as_array()).map(|f| f.len()).unwrap_or(0);
+    section(&mut out, "request metadata");
+    for (k, val) in v.as_object().into_iter().flatten() {
+        if matches!(k.as_str(), "model" | "prompt" | "attachments") {
+            continue;
+        }
+        render_string_or_value(val, k, &mut out);
+    }
+    let mut parts = vec!["claude.ai chat".to_string()];
+    if !model.is_empty() {
+        parts.push(short_model(model));
+    }
+    parts.push(format!("prompt {} chars", prompt.chars().count()));
+    if !names.is_empty() {
+        parts.push(format!("{} ({})", plural(names.len(), "attachment", "attachments"), count_names(&names, 3)));
+    }
+    if files > 0 {
+        parts.push(plural(files, "file", "files"));
+    }
+    parts.push(human_bytes(inp.body.len() as u64));
+    Decoded::new("anthropic", "model", "completion", Some(parts.join(" · ")), out)
+}
+
+fn event_logging(inp: &Input, v: &Value) -> Decoded {
+    let service = super::header(inp, "x-service-name").unwrap_or("");
+    let mut out = String::new();
+    let mut names = Vec::new();
+    if let Some(evs) = v.get("events").and_then(|e| e.as_array()) {
+        let named: Vec<(String, &Value)> = evs
+            .iter()
+            .map(|e| {
+                let n = e
+                    .pointer("/event_data/event_name")
+                    .and_then(|n| n.as_str())
+                    .or_else(|| e.get("event_type").and_then(|n| n.as_str()))
+                    .unwrap_or("?")
+                    .to_string();
+                (n, e)
+            })
+            .collect();
+        names = named.iter().map(|(n, _)| n.clone()).collect();
+        events::render(&named, &mut out);
     } else {
         render_value(v, "", &mut out, 0);
     }
-    Decoded {
-        vendor: "anthropic".into(),
-        kind: "telemetry".into(),
-        event: Some("event_logging".into()),
-        summary: Some(format!("{} events: {}", names.len(), count_names(&names, 4))),
-        view: out,
+    let mut carries = Vec::new();
+    let any = |ptr: &str| v.get("events").and_then(|e| e.as_array()).map(|a| a.iter().any(|e| e.pointer(ptr).map(|x| !x.is_null()).unwrap_or(false))).unwrap_or(false);
+    if any("/event_data/auth/account_uuid") {
+        carries.push("account id");
     }
+    if any("/event_data/device_id") {
+        carries.push("device id");
+    }
+    if any("/event_data/head_sha") {
+        carries.push("repo HEAD sha");
+    }
+    let label = if service.is_empty() { "event_logging".to_string() } else { format!("event_logging ({service})") };
+    let mut summary = events::summary("", &names);
+    if !carries.is_empty() {
+        summary.push_str(&format!(" · with {}", carries.join(", ")));
+    }
+    Decoded::new("anthropic", "telemetry", &label, Some(summary), out)
+}
+
+fn growthbook(v: &Value) -> Decoded {
+    let mut out = String::new();
+    render_value(v, "", &mut out, 0);
+    let attrs = v.get("attributes").unwrap_or(v);
+    let mut sent = Vec::new();
+    for (k, label) in [
+        ("accountUUID", "account"),
+        ("organizationUUID", "org"),
+        ("email", "email"),
+        ("deviceID", "device id"),
+        ("subscriptionType", "plan"),
+        ("rateLimitTier", "tier"),
+        ("organizationRole", "role"),
+    ] {
+        match attrs.get(k) {
+            Some(Value::String(s)) if !s.is_empty() => {
+                if matches!(label, "plan" | "role") {
+                    sent.push(format!("{label} {s}"));
+                } else {
+                    sent.push(label.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    let summary = if sent.is_empty() { "feature flags".to_string() } else { format!("feature flags · sends {}", sent.join(", ")) };
+    Decoded::new("anthropic", "config", "GrowthBook flags", Some(summary), out)
 }

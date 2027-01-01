@@ -4,34 +4,118 @@ fn find(view: &str, needle: &str) -> Option<(usize, usize)> {
     view.find(needle).map(|s| (s, s + needle.len()))
 }
 
+fn finding(kind: &str, severity: u8, rule: &str, label: &str, detail: String, span: Option<(usize, usize)>) -> Finding {
+    Finding {
+        kind: kind.into(),
+        severity,
+        rule: rule.into(),
+        label: label.into(),
+        detail,
+        file_path: None,
+        start: span.map(|x| x.0),
+        end: span.map(|x| x.1),
+    }
+}
+
+fn last_key(path: &str) -> String {
+    let mut p = path.trim();
+    if let Some(i) = p.rfind(" (") {
+        if p.ends_with(')') {
+            p = &p[..i];
+        }
+    }
+    let seg = p.rsplit('.').next().unwrap_or(p);
+    let seg = seg.split('⟨').next().unwrap_or(seg);
+    let seg = seg.split('[').next().unwrap_or(seg);
+    seg.trim().to_ascii_lowercase()
+}
+
+pub fn is_email(v: &str) -> bool {
+    let v = v.trim();
+    let Some((local, domain)) = v.split_once('@') else { return false };
+    if local.is_empty() || domain.contains('@') || v.len() > 254 {
+        return false;
+    }
+    if !local.chars().all(|c| c.is_ascii_alphanumeric() || "._%+-".contains(c)) {
+        return false;
+    }
+    let Some((host, tld)) = domain.rsplit_once('.') else { return false };
+    !host.is_empty()
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        && tld.len() >= 2
+        && tld.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+fn is_email_key(k: &str) -> bool {
+    k == "email" || k.ends_with("_email") || k.ends_with("email") || k == "email_address" || k == "emailaddress"
+}
+
+fn is_ip_key(k: &str) -> bool {
+    matches!(k, "ip" | "ip_address" | "ipaddress" | "client_ip" | "clientip" | "remote_ip" | "ip_addr" | "user_ip" | "public_ip")
+}
+
+fn key_value_lines(view: &str) -> Vec<(usize, &str, &str)> {
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    for line in view.split_inclusive('\n') {
+        let l = line.trim_end_matches(['\n', '\r']);
+        if let Some(i) = l.find(": ") {
+            let key = &l[..i];
+            let val = &l[i + 2..];
+            if !key.is_empty() && !key.contains(' ') || key.ends_with(')') {
+                out.push((off + i + 2, key, val));
+            }
+        }
+        off += line.len();
+    }
+    out
+}
+
 pub fn request(host: &str, path: &str, view: &str) -> Vec<Finding> {
     let mut out = Vec::new();
     let p = path.split('?').next().unwrap_or("");
     if p.contains("analytics-events") && view.contains("codex_turn_diff_event") {
-        let span = find(view, "codex_turn_diff_event");
-        out.push(Finding {
-            kind: "diff".into(),
-            severity: 3,
-            rule: "codex-turn-diff-event".into(),
-            label: "git diff sent to analytics (codex_turn_diff_event)".into(),
-            detail: "openai/codex#71902".into(),
-            file_path: None,
-            start: span.map(|x| x.0),
-            end: span.map(|x| x.1),
-        });
+        out.push(finding("diff", 3, "codex-turn-diff-event", "git diff sent to analytics (codex_turn_diff_event)", "openai/codex#71902".into(), find(view, "codex_turn_diff_event")));
     }
     if p.contains("devicecheck") && view.contains("device_token") {
-        let span = find(view, "device_token");
-        out.push(Finding {
-            kind: "identifier".into(),
-            severity: 1,
-            rule: "apple-devicecheck".into(),
-            label: "Apple DeviceCheck token".into(),
-            detail: format!("sent to {host}"),
-            file_path: None,
-            start: span.map(|x| x.0),
-            end: span.map(|x| x.1),
+        let span = view.find("device_token: ").map(|s| {
+            let st = s + "device_token: ".len();
+            let end = view[st..].find('\n').map(|e| st + e).unwrap_or(view.len());
+            (st, end)
         });
+        out.push(finding("identifier", 1, "apple-devicecheck", "Apple DeviceCheck token", format!("sent to {host}"), span.or_else(|| find(view, "device_token"))));
+    }
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for (start, key, val) in key_value_lines(view) {
+        let v = val.trim_end();
+        if v.is_empty() {
+            continue;
+        }
+        let k = last_key(key);
+        let span = Some((start, start + v.len()));
+        if key == "ui (account id)" {
+            if seen.iter().any(|(r, x)| r == "sift-account-id" && x == v) {
+                continue;
+            }
+            seen.push(("sift-account-id".into(), v.to_string()));
+            out.push(finding("identifier", 2, "sift-account-id", "account id sent to Sift", format!("fraud fingerprint beacon to {host}"), span));
+            continue;
+        }
+        if is_email_key(&k) && is_email(v) {
+            if seen.iter().any(|(r, x)| r == "email-address" && x == v) {
+                continue;
+            }
+            seen.push(("email-address".into(), v.to_string()));
+            out.push(finding("identifier", 2, "email-address", "email address", format!("field {k} sent to {host}"), span));
+            continue;
+        }
+        if is_ip_key(&k) && v.parse::<std::net::IpAddr>().is_ok() {
+            if seen.iter().any(|(r, x)| r == "ip-address" && x == v) {
+                continue;
+            }
+            seen.push(("ip-address".into(), v.to_string()));
+            out.push(finding("identifier", 1, "ip-address", "IP address", format!("field {k} sent to {host}"), span));
+        }
     }
     out
 }
@@ -63,5 +147,57 @@ fn find_key<'a>(v: &'a serde_json::Value, key: &str, depth: usize) -> Option<&'a
         }
         serde_json::Value::Array(a) => a.iter().find_map(|x| find_key(x, key, depth + 1)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn email_and_ip_fields_get_offsets() {
+        let view = "user.email: someone@example.org\nuser.ip: 203.0.113.9\nuser.email_domain: example.org\nother: someone@example.org\n";
+        let f = request("chatgpt.com", "/ces/v1/rgstr", view);
+        let e = f.iter().find(|x| x.rule == "email-address").unwrap();
+        assert_eq!(&view[e.start.unwrap()..e.end.unwrap()], "someone@example.org");
+        assert_eq!(e.severity, 2);
+        let ip = f.iter().find(|x| x.rule == "ip-address").unwrap();
+        assert_eq!(&view[ip.start.unwrap()..ip.end.unwrap()], "203.0.113.9");
+        assert_eq!(ip.severity, 1);
+        assert_eq!(f.iter().filter(|x| x.rule == "email-address").count(), 1);
+    }
+
+    #[test]
+    fn nested_and_labeled_keys() {
+        let view = "── same in all 3 events ──\nclient_email: a.b+c@mail.example.com\nx-codex-turn-metadata⟨json⟩.user_email: q@example.com\nip: not-an-ip\n";
+        let f = request("play.googleapis.com", "/log", view);
+        assert_eq!(f.iter().filter(|x| x.rule == "email-address").count(), 2);
+        assert!(f.iter().all(|x| x.rule != "ip-address"));
+    }
+
+    #[test]
+    fn sift_account_id() {
+        let view = "Sift fraud beacon: 3 fields in the URL\n\n── known fields ──\nui (account id): 11111111-2222-4333-8444-555555555555\nt (page title): Claude\n";
+        let f = request("s-cdn.anthropic.com", "/images/123.gif?ui=x", view);
+        let s = f.iter().find(|x| x.rule == "sift-account-id").unwrap();
+        assert_eq!(&view[s.start.unwrap()..s.end.unwrap()], "11111111-2222-4333-8444-555555555555");
+        assert_eq!(s.severity, 2);
+    }
+
+    #[test]
+    fn devicecheck_and_diff_rules() {
+        let view = "bundle_id: com.openai.codex\ndevice_token: QUJDREVGR0g=\n";
+        let f = request("chatgpt.com", "/backend-api/devicecheck", view);
+        let d = f.iter().find(|x| x.rule == "apple-devicecheck").unwrap();
+        assert_eq!(&view[d.start.unwrap()..d.end.unwrap()], "QUJDREVGR0g=");
+        let v2 = "── event 0: codex_turn_diff_event ──\nevent_type: codex_turn_diff_event\n";
+        let f2 = request("chatgpt.com", "/backend-api/wham/analytics-events/events", v2);
+        assert!(f2.iter().any(|x| x.rule == "codex-turn-diff-event" && x.severity == 3));
+    }
+
+    #[test]
+    fn gate_note() {
+        let body = br#"{"feature_gates":{"586515394":{"value":false}}}"#;
+        assert_eq!(response_note("/backend-api/wham/statsig/bootstrap", body).unwrap(), "ChatGPT turn-diff upload gate 586515394 is off");
     }
 }

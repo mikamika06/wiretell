@@ -20,7 +20,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "tattle", version, about = "See what AI apps send from your computer", disable_help_subcommand = true)]
+#[command(name = "wiretell", version, about = "See what AI apps send from your computer", disable_help_subcommand = true)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -28,7 +28,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    #[command(about = "Run a CLI agent through tattle and print what it sent when it exits", trailing_var_arg = true)]
+    #[command(about = "Run a CLI agent through wiretell and print what it sent when it exits", trailing_var_arg = true)]
     Run {
         #[arg(long, help = "App id to record under (default: guessed from the command)")]
         app: Option<String>,
@@ -54,7 +54,7 @@ enum Cmd {
         #[arg(long, hide = true, default_value = "proxy")]
         mode: String,
     },
-    #[command(about = "Print shell exports that route a shell through a running `tattle proxy`")]
+    #[command(about = "Print shell exports that route a shell through a running `wiretell proxy`")]
     Env {
         #[arg(short, long, default_value_t = 7337)]
         port: u16,
@@ -110,10 +110,12 @@ enum Cmd {
     Ca {
         #[arg(long)]
         path: bool,
+        #[arg(long, help = "The CA that `wiretell trust` adds to the keychain: it can only sign for AI vendors' domains")]
+        system: bool,
     },
-    #[command(about = "Where tattle keeps its files")]
+    #[command(about = "Where wiretell keeps its files")]
     Where,
-    #[command(about = "Launch a GUI app (ChatGPT, ChatGPT Classic, Claude, Gemini, Cursor, or a path to an .app) through tattle")]
+    #[command(about = "Launch a GUI app (ChatGPT, ChatGPT Classic, Claude, Gemini, Cursor, or a path to an .app) through wiretell")]
     Open {
         #[arg(help = "chatgpt | chatgpt-classic | claude | gemini | cursor | /path/to/App.app")]
         app: String,
@@ -123,10 +125,12 @@ enum Cmd {
         restart: bool,
         #[arg(long, help = "Open the app hidden, without bringing it to the front")]
         background: bool,
-        #[arg(long, help = "Native apps: route every host through tattle, not just the app's known hosts")]
+        #[arg(long, help = "Native apps: route every host through wiretell, not just the app's known hosts")]
         all_hosts: bool,
-        #[arg(long, help = "Chromium apps: accept any certificate instead of only the tattle CA")]
+        #[arg(long, help = "Chromium apps: accept any certificate instead of only the wiretell CA")]
         ignore_certificate_errors: bool,
+        #[arg(long, help = "Native apps: ask for the administrator password in a macOS dialog instead of the terminal")]
+        admin_prompt: bool,
     },
     #[command(name = "app-proxy", hide = true)]
     AppProxy {
@@ -135,17 +139,19 @@ enum Cmd {
         #[arg(long)]
         ready: PathBuf,
         #[arg(long)]
+        log: Option<PathBuf>,
+        #[arg(long)]
         project: Option<PathBuf>,
         #[arg(long)]
         app_pid: Option<i32>,
         #[arg(long)]
         all_hosts: bool,
     },
-    #[command(about = "Trust the tattle CA in the login keychain (asks for your password; needed for native apps)")]
+    #[command(about = "Trust the wiretell CA in the login keychain (asks for your password; needed for native apps)")]
     Trust,
-    #[command(about = "Remove the tattle CA and its trust from the login keychain")]
+    #[command(about = "Remove the wiretell CA and its trust from the login keychain")]
     Untrust,
-    #[command(about = "Stop tattle proxies, restore proxy settings, remove trust and the CA (--purge: also the captured data)")]
+    #[command(about = "Stop wiretell proxies, restore proxy settings, remove trust and the CA (--purge: also the captured data)")]
     Undo {
         #[arg(long)]
         purge: bool,
@@ -157,7 +163,7 @@ fn main() {
     match real_main(cli) {
         Ok(code) => std::process::exit(code),
         Err(e) => {
-            eprintln!("tattle: {e:#}");
+            eprintln!("wiretell: {e:#}");
             std::process::exit(1);
         }
     }
@@ -247,28 +253,32 @@ fn real_main(cli: Cli) -> Result<i32> {
             views::print_session_summary(&conn, sid, &mut std::io::stdout())?;
             Ok(0)
         }
-        Cmd::Ca { path } => {
-            let created = ca::ensure()?;
+        Cmd::Ca { path, system } => {
+            let (created, file) = if system { (ca::ensure_system()?, home::system_ca_cert()) } else { (ca::ensure()?, home::ca_cert()) };
             if path {
-                println!("{}", home::ca_cert().display());
+                println!("{}", file.display());
             } else {
-                println!("{}{}", home::ca_cert().display(), if created { " (created)" } else { "" });
-                if let Some(fp) = ca::sha256_fingerprint() {
+                println!("{}{}", file.display(), if created { " (created)" } else { "" });
+                if let Some(fp) = ca::sha256_fingerprint_of(&file) {
                     println!("SHA-256 {fp}");
+                }
+                if system {
+                    println!("can sign only for: {}", ca::SCOPE_DOMAINS.join(", "));
                 }
             }
             Ok(0)
         }
-        Cmd::Open { app, project, restart, background, all_hosts, ignore_certificate_errors } => open::open(open::OpenOpts {
+        Cmd::Open { app, project, restart, background, all_hosts, ignore_certificate_errors, admin_prompt } => open::open(open::OpenOpts {
             app,
             project,
             restart,
             background,
             all_hosts,
             ignore_cert_errors: ignore_certificate_errors,
+            admin_prompt,
         }),
-        Cmd::AppProxy { bundle, ready, project, app_pid, all_hosts } => {
-            open::serve(open::ServeOpts { bundle, ready, project, app_pid, all_hosts })?;
+        Cmd::AppProxy { bundle, ready, log, project, app_pid, all_hosts } => {
+            open::serve(open::ServeOpts { bundle, ready, log, project, app_pid, all_hosts })?;
             Ok(0)
         }
         Cmd::Trust => trust::trust(),

@@ -1,12 +1,14 @@
 use std::path::PathBuf;
 
 pub fn home() -> PathBuf {
-    if let Ok(h) = std::env::var("TATTLE_HOME") {
-        if !h.is_empty() {
-            return PathBuf::from(h);
+    for k in ["WIRETELL_HOME", "TATTLE_HOME"] {
+        if let Ok(h) = std::env::var(k) {
+            if !h.is_empty() {
+                return PathBuf::from(h);
+            }
         }
     }
-    user_home().join(".tattle")
+    user_home().join(".wiretell")
 }
 
 pub fn user_home() -> PathBuf {
@@ -18,11 +20,19 @@ pub fn ca_dir() -> PathBuf {
 }
 
 pub fn ca_cert() -> PathBuf {
-    ca_dir().join("tattle-ca.pem")
+    ca_dir().join("wiretell-ca.pem")
 }
 
 pub fn ca_key() -> PathBuf {
-    ca_dir().join("tattle-ca.key")
+    ca_dir().join("wiretell-ca.key")
+}
+
+pub fn system_ca_cert() -> PathBuf {
+    ca_dir().join("wiretell-system-ca.pem")
+}
+
+pub fn system_ca_key() -> PathBuf {
+    ca_dir().join("wiretell-system-ca.key")
 }
 
 pub fn ca_bundle() -> PathBuf {

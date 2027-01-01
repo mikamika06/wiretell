@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/lib.sh"
+
+VERSION="${1:-}"
+[ -n "$VERSION" ] || die "usage: packaging/build-macos.sh <version>"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+
+mkdir -p "$DIST" "$REPO/target/universal/release"
+cd "$REPO"
+for t in aarch64-apple-darwin x86_64-apple-darwin; do
+  need_target "$t"
+  locked cargo build --release -p wiretell --target "$t" -j8
+done
+
+UNI="$REPO/target/universal/release/wiretell"
+lipo -create -output "$UNI" \
+  "$REPO/target/aarch64-apple-darwin/release/wiretell" \
+  "$REPO/target/x86_64-apple-darwin/release/wiretell"
+codesign --force --sign - "$UNI"
+lipo -archs "$UNI" | grep -q x86_64 || die "universal binary lacks x86_64"
+lipo -archs "$UNI" | grep -q arm64 || die "universal binary lacks arm64"
+"$UNI" --version
+
+pack_cli "$UNI" "$DIST/wiretell-$VERSION-macos-universal.tar.gz"
+
+APP_ZIP="$DIST/Wiretell-$VERSION-macos.zip"
+rm -f "$APP_ZIP"
+APP_STATUS="skipped (mac/build-app.sh not present or does not take WIRETELL_CLI_BIN yet)"
+if [ -f "$REPO/mac/build-app.sh" ] && grep -q WIRETELL_CLI_BIN "$REPO/mac/build-app.sh"; then
+  MARK="$(mktemp)"
+  if grep -q 'mac-build.lock' "$REPO/mac/build-app.sh"; then
+    WRAP=()
+  else
+    WRAP=(locked)
+  fi
+  if WIRETELL_CLI_BIN="$UNI" ${WRAP[@]+"${WRAP[@]}"} bash "$REPO/mac/build-app.sh" --universal "$VERSION"; then
+    APP="$(find "$REPO/dist" "$REPO/mac/build" "$REPO/mac/dist" -maxdepth 3 -type d -name Wiretell.app -newer "$MARK" 2>/dev/null | head -1 || true)"
+    [ -n "$APP" ] || APP="$(find "$REPO/dist" "$REPO/mac/build" "$REPO/mac/dist" -maxdepth 3 -type d -name Wiretell.app 2>/dev/null | head -1 || true)"
+    [ -n "$APP" ] || die "build-app.sh succeeded but Wiretell.app was not found"
+    ditto -c -k --norsrc --keepParent "$APP" "$APP_ZIP"
+    APP_STATUS="$APP"
+  else
+    rm -f "$MARK"
+    die "mac/build-app.sh failed"
+  fi
+  rm -f "$MARK"
+fi
+
+sha_sums
+echo "app: $APP_STATUS"
+cat "$DIST/SHA256SUMS"

@@ -1,16 +1,16 @@
 [package]
-name = "tattle"
+name = "wiretell"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
 
 [[bin]]
-name = "tattle"
+name = "wiretell"
 path = "src/main.rs"
 
 [dependencies]
-tattle-detect = { path = "../tattle-detect" }
+wiretell-detect = { path = "../tattle-detect" }
 hudsucker = { version = "0.25", features = ["http2"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "process", "net", "time", "sync", "io-util"] }
 rusqlite = { version = "0.44", features = ["bundled"] }

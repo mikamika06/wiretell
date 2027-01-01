@@ -3,7 +3,6 @@ use crate::store::now;
 use crate::writer::Msg;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hudsucker::hyper::body::Body as _;
 use hudsucker::hyper::{Method, Request, Response, StatusCode};
 use hudsucker::rustls::crypto::aws_lc_rs;
 use hudsucker::tokio_tungstenite::tungstenite::Message;
@@ -14,7 +13,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
@@ -69,7 +68,7 @@ impl HttpHandler for Tap {
             Err(e) => {
                 return Response::builder()
                     .status(StatusCode::BAD_GATEWAY)
-                    .body(Body::from(Full::new(Bytes::from(format!("tattle: could not read request body: {e}")))))
+                    .body(Body::from(Full::new(Bytes::from(format!("wiretell: could not read request body: {e}")))))
                     .expect("response")
                     .into();
             }
@@ -316,9 +315,49 @@ pub async fn start(listener: TcpListener, tx: Sender<Msg>) -> anyhow::Result<Run
     start_gated(listener, tx, None).await
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CaKind {
+    Run,
+    System,
+}
+
 pub async fn start_gated(listener: TcpListener, tx: Sender<Msg>, gate: Option<Gate>) -> anyhow::Result<Running> {
+    start_scoped(listener, tx, gate, CaKind::Run).await
+}
+
+pub async fn start_scoped(listener: TcpListener, tx: Sender<Msg>, gate: Option<Gate>, kind: CaKind) -> anyhow::Result<Running> {
+    let gate: Option<Gate> = match kind {
+        CaKind::Run => gate,
+        CaKind::System => {
+            let ptx = tx.clone();
+            let seen: Arc<std::sync::Mutex<HashMap<String, Instant>>> = Arc::new(std::sync::Mutex::new(HashMap::new()));
+            Some(Arc::new(move |addr, auth: &str| {
+                let mine = gate.as_ref().map(|g| g(addr, auth)).unwrap_or(true);
+                if auth.is_empty() || !mine {
+                    return mine;
+                }
+                if crate::ca::in_scope(auth) {
+                    return true;
+                }
+                let (host, port) = match auth.rsplit_once(':') {
+                    Some((h, p)) => (h.to_string(), p.parse().unwrap_or(443)),
+                    None => (auth.to_string(), 443),
+                };
+                let mut m = seen.lock().unwrap();
+                let fresh = m.get(&host).map(|t| t.elapsed() > Duration::from_secs(30)).unwrap_or(true);
+                if fresh {
+                    m.insert(host.clone(), Instant::now());
+                    let _ = ptx.send(Msg::Passthrough { ts: crate::store::now(), host, port });
+                }
+                false
+            }))
+        }
+    };
     let port = listener.local_addr()?.port();
-    let ca = crate::ca::authority()?;
+    let ca = match kind {
+        CaKind::Run => crate::ca::authority()?,
+        CaKind::System => crate::ca::system_authority()?,
+    };
     let inflight = Arc::new(AtomicUsize::new(0));
     let tap = Tap { tx, inflight: inflight.clone(), cur: None, gate };
     let (stx, srx) = tokio::sync::oneshot::channel::<()>();
@@ -334,7 +373,7 @@ pub async fn start_gated(listener: TcpListener, tx: Sender<Msg>, gate: Option<Ga
         .build()?;
     let task = tokio::spawn(async move {
         if let Err(e) = proxy.start().await {
-            eprintln!("tattle: proxy stopped: {e}");
+            eprintln!("wiretell: proxy stopped: {e}");
         }
     });
     Ok(Running { port, inflight, shutdown: Some(stx), task: Some(task) })
@@ -459,7 +498,7 @@ pub mod tls_watch {
         use tracing_subscriber::prelude::*;
         let filter = tracing_subscriber::filter::Targets::new().with_target("hudsucker", Level::ERROR);
         let layer = TlsLayer::new(tx).with_filter(filter);
-        let log = std::env::var("TATTLE_LOG").ok().and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok());
+        let log = std::env::var("WIRETELL_LOG").ok().and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok());
         let reg = tracing_subscriber::registry().with(layer);
         match log {
             Some(f) => {

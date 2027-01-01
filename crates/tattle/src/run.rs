@@ -81,7 +81,7 @@ pub struct RunOpts {
 
 pub fn run(o: RunOpts) -> Result<i32> {
     if o.cmd.is_empty() {
-        bail!("usage: tattle run <command> [args…]");
+        bail!("usage: wiretell run <command> [args…]");
     }
     ca::ensure()?;
     let info = app_for_command(&o.cmd);
@@ -106,7 +106,7 @@ pub fn run(o: RunOpts) -> Result<i32> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
-        .thread_name("tattle-proxy")
+        .thread_name("wiretell-proxy")
         .build()?;
     let writer = Writer::spawn(WriterCfg { db: db.clone(), session_id: sid, app_id: app_id.clone(), project: project.clone() })?;
     proxy::tls_watch::install(writer.sender());
@@ -121,11 +121,11 @@ pub fn run(o: RunOpts) -> Result<i32> {
     let mut command = std::process::Command::new(&argv[0]);
     command.args(&argv[1..]);
     command.envs(proxy_env(running.port));
-    command.env("TATTLE_SESSION", sid.to_string());
+    command.env("WIRETELL_SESSION", sid.to_string());
     if !o.quiet {
         let p = views::Paint::stderr();
         let proj = project.as_deref().map(|x| format!(" · files matched against {}", home::tilde(x))).unwrap_or_default();
-        eprintln!("{}", p.dim(&format!("tattle: recording {} (session {sid}{proj}) · details after it exits", info.name)));
+        eprintln!("{}", p.dim(&format!("wiretell: recording {} (session {sid}{proj}) · details after it exits", info.name)));
     }
     let mut child = command.spawn().with_context(|| format!("could not start {}", o.cmd[0]))?;
     unsafe {
@@ -188,7 +188,7 @@ pub fn serve(port: u16, app_id: &str, app_name: &str, project: Option<PathBuf>, 
         &pidfile,
         serde_json::json!({"pid": std::process::id(), "port": port, "app_id": app_id, "session": sid}).to_string(),
     )?;
-    println!("tattle proxy on 127.0.0.1:{port} (session {sid})");
+    println!("wiretell proxy on 127.0.0.1:{port} (session {sid})");
     rt.block_on(async {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
         loop {

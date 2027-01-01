@@ -1,8 +1,12 @@
 mod anthropic;
+mod events;
 mod google;
 mod openai;
 mod render;
+mod sift;
 mod telemetry;
+#[cfg(test)]
+mod tests;
 
 pub use render::render_json;
 
@@ -25,12 +29,42 @@ pub struct Decoded {
     pub event: Option<String>,
     pub summary: Option<String>,
     pub view: String,
+    own_query: bool,
+}
+
+impl Decoded {
+    fn new(vendor: &str, kind: &str, event: &str, summary: Option<String>, view: String) -> Decoded {
+        Decoded {
+            vendor: vendor.to_string(),
+            kind: kind.to_string(),
+            event: if event.is_empty() { None } else { Some(event.to_string()) },
+            summary,
+            view,
+            own_query: false,
+        }
+    }
+}
+
+pub struct Label {
+    pub kind: &'static str,
+    pub event: &'static str,
+    pub vendor: Option<&'static str>,
+}
+
+fn lab(kind: &'static str, event: &'static str) -> Option<Label> {
+    Some(Label { kind, event, vendor: None })
+}
+
+fn lab_v(kind: &'static str, event: &'static str, vendor: &'static str) -> Option<Label> {
+    Some(Label { kind, event, vendor: Some(vendor) })
 }
 
 pub fn vendor_of(host: &str) -> &'static str {
     let h = host.to_ascii_lowercase();
     let ends = |s: &str| h == s || h.ends_with(&format!(".{s}"));
-    if ends("anthropic.com") || ends("claude.ai") || ends("claude.com") || ends("claudeusercontent.com") {
+    if h == "s-cdn.anthropic.com" || ends("siftscience.com") || ends("sift.com") {
+        "sift"
+    } else if ends("anthropic.com") || ends("claude.ai") || ends("claude.com") || ends("claudeusercontent.com") {
         "anthropic"
     } else if ends("openai.com") || ends("chatgpt.com") || ends("oaiusercontent.com") || ends("oaistatic.com") || ends("openaiapi-site.azureedge.net") || ends("sora.com") {
         "openai"
@@ -66,10 +100,43 @@ pub fn vendor_of(host: &str) -> &'static str {
         "cursor"
     } else if ends("openrouter.ai") {
         "openrouter"
+    } else if ends("deepseek.com") {
+        "deepseek"
+    } else if ends("x.ai") {
+        "xai"
+    } else if ends("mistral.ai") {
+        "mistral"
+    } else if ends("groq.com") {
+        "groq"
+    } else if ends("together.xyz") || ends("together.ai") {
+        "together"
+    } else if ends("fireworks.ai") {
+        "fireworks"
+    } else if ends("moonshot.ai") || ends("moonshot.cn") {
+        "moonshot"
+    } else if ends("cloudflare.com") {
+        "cloudflare"
+    } else if ends("stripe.com") || ends("stripe.network") {
+        "stripe"
     } else {
         "other"
     }
 }
+
+pub fn receiver_name(host: &str) -> String {
+    let v = vendor_of(host);
+    if v != "other" {
+        return v.to_string();
+    }
+    let labels: Vec<&str> = host.split('.').filter(|s| !s.is_empty()).collect();
+    if labels.len() >= 2 {
+        format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1])
+    } else {
+        host.to_string()
+    }
+}
+
+const TRACKERS: &[&str] = &["datadog", "sentry", "statsig", "segment", "amplitude", "mixpanel", "posthog", "honeycomb", "sift", "intercom"];
 
 fn is_telemetry_path(host: &str, path: &str) -> bool {
     let h = host.to_ascii_lowercase();
@@ -86,7 +153,7 @@ fn is_telemetry_path(host: &str, path: &str) -> bool {
     let hits_path = [
         "event_logging", "/log_event", "/rgstr", "/ces/", "/v1/traces", "/v1/logs", "/v1/metrics",
         "/telemetry", "/analytics", "/track", "/events", "/event", "/batch", "/collect", "/log?",
-        "/log/", "/otlp", "/metrics", "/beacon", "/envelope", "/sift", "/ingest",
+        "/log/", "/otlp", "/metrics", "/beacon", "/envelope", "/sift", "/ingest", "/landfill", "/rum",
     ];
     hits_path.iter().any(|x| p.contains(x))
 }
@@ -112,23 +179,70 @@ fn is_update_path(host: &str, path: &str) -> bool {
     p.contains("appcast") || p.contains("/update") || p.contains("releases") || p.ends_with(".zip") || p.ends_with(".dmg") || h.contains("downloads") || h.contains("update") || p.contains("claude-code-dist")
 }
 
-pub fn decode(inp: &Input) -> Decoded {
-    let vendor = vendor_of(inp.host).to_string();
-    let json: Option<Value> = if looks_json(inp.body) {
-        serde_json::from_slice(inp.body).ok()
+fn path_only(path: &str) -> &str {
+    path.split('?').next().unwrap_or("")
+}
+
+fn query_of(path: &str) -> &str {
+    path.split_once('?').map(|x| x.1).unwrap_or("")
+}
+
+fn parse_body(body: &[u8]) -> Option<Value> {
+    if looks_json(body) {
+        serde_json::from_slice(body).ok()
     } else {
         None
-    };
-    let mut d = anthropic::decode(inp, json.as_ref())
+    }
+}
+
+pub fn decode(inp: &Input) -> Decoded {
+    let json = parse_body(inp.body);
+    let path = path_only(inp.path);
+    let label = anthropic::label(inp.host, path)
+        .or_else(|| openai::label(inp.host, path))
+        .or_else(|| google::label(inp.host, path))
+        .or_else(|| telemetry::label(inp.host, path));
+    let mut d = sift::decode(inp)
+        .or_else(|| anthropic::decode(inp, json.as_ref()))
         .or_else(|| openai::decode(inp, json.as_ref()))
         .or_else(|| google::decode(inp, json.as_ref()))
         .or_else(|| telemetry::decode(inp, json.as_ref()))
         .unwrap_or_else(|| generic(inp, json.as_ref()));
+    if let Some(l) = &label {
+        if d.kind.is_empty() {
+            d.kind = l.kind.to_string();
+        }
+        if d.event.is_none() && !l.event.is_empty() {
+            d.event = Some(l.event.to_string());
+        }
+        if d.vendor.is_empty() {
+            if let Some(v) = l.vendor {
+                d.vendor = v.to_string();
+            }
+        }
+    }
     if d.vendor.is_empty() {
-        d.vendor = vendor;
+        d.vendor = vendor_of(inp.host).to_string();
     }
     if d.kind.is_empty() {
         d.kind = classify(inp);
+    }
+    if TRACKERS.contains(&d.vendor.as_str()) && matches!(d.kind.as_str(), "other" | "auth" | "model") {
+        d.kind = "telemetry".into();
+    }
+    let query = query_of(inp.path);
+    if !d.own_query && !query.is_empty() {
+        section(&mut d.view, "query string");
+        render::render_query(query, "", &mut d.view, 0);
+        if d.summary.is_none() && inp.body.is_empty() && d.kind == "telemetry" {
+            let n = render::query_pairs(query).len();
+            d.summary = Some(format!("{n} field{} in the URL", if n == 1 { "" } else { "s" }));
+        }
+    }
+    let hv = header_view(inp.headers);
+    if !hv.is_empty() {
+        section(&mut d.view, "headers that carry data");
+        d.view.push_str(&hv);
     }
     if d.view.len() > VIEW_CAP {
         let mut cut = VIEW_CAP;
@@ -139,6 +253,59 @@ pub fn decode(inp: &Input) -> Decoded {
         d.view.push_str("\n… (view truncated)\n");
     }
     d
+}
+
+fn section(out: &mut String, title: &str) {
+    if !out.is_empty() {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        if !out.ends_with("\n\n") {
+            out.push('\n');
+        }
+    }
+    out.push_str(&format!("── {title} ──\n"));
+}
+
+const DATA_HEADERS: &[(&str, &str)] = &[
+    ("x-codex-turn-metadata", ""),
+    ("x-codex-installation-id", "installation id"),
+    ("anthropic-device-id", "device id"),
+    ("anthropic-client-", ""),
+    ("x-opencode-project", "id of the repo's first commit"),
+    ("x-opencode-", ""),
+    ("x-gemini-api-privileged-user-id", "installation id, sent while usage statistics are on"),
+    ("oai-device-id", "device id"),
+    ("x-claude-code-session-id", ""),
+];
+
+fn header_view(headers: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (k, v) in headers {
+        let lk = k.to_ascii_lowercase();
+        let Some((_, note)) = DATA_HEADERS.iter().find(|(n, _)| if n.ends_with('-') { lk.starts_with(n) } else { lk == *n }) else {
+            continue;
+        };
+        if ["key", "token", "secret", "auth", "cookie", "password", "signature"].iter().any(|x| lk.contains(x)) {
+            continue;
+        }
+        let masked = crate::capture::mask_headers(&[(k.clone(), v.clone())]);
+        if masked.first().map(|x| &x.1) != Some(v) {
+            continue;
+        }
+        let name = if note.is_empty() { lk.clone() } else { format!("{lk} ({note})") };
+        let t = v.trim_start();
+        if t.starts_with('{') || t.starts_with('[') {
+            render::render_string(v, &name, &mut out, 0);
+        } else {
+            render::labeled_line(&mut out, &name, v);
+        }
+    }
+    out
+}
+
+pub fn header<'a>(inp: &'a Input, name: &str) -> Option<&'a str> {
+    inp.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
 }
 
 pub fn classify(inp: &Input) -> String {
@@ -172,13 +339,7 @@ fn generic(inp: &Input, json: Option<&Value>) -> Decoded {
     } else {
         Some(format!("{} {}", content_label(inp, json), kb))
     };
-    Decoded {
-        vendor: String::new(),
-        kind: String::new(),
-        event: None,
-        summary,
-        view,
-    }
+    Decoded::new("", "", "", summary, view)
 }
 
 fn content_label(inp: &Input, json: Option<&Value>) -> &'static str {
@@ -217,6 +378,11 @@ pub fn body_view(inp: &Input, json: Option<&Value>) -> String {
         if let Some(v) = render::ndjson(s) {
             return v;
         }
+        if render::jwt_payload(s).is_some() {
+            let mut out = String::new();
+            render::render_string(s.trim(), "body", &mut out, 0);
+            return out;
+        }
         return s.to_string();
     }
     render::binary_strings(inp.body, &ct)
@@ -241,6 +407,7 @@ pub fn count_names(names: &[String], max: usize) -> String {
             order.push((n.clone(), 1));
         }
     }
+    order.sort_by(|a, b| b.1.cmp(&a.1));
     let total = order.len();
     let mut parts: Vec<String> = order
         .into_iter()
@@ -251,4 +418,131 @@ pub fn count_names(names: &[String], max: usize) -> String {
         parts.push(format!("+{} more", total - max));
     }
     parts.join(", ")
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn folder_name(p: &str) -> String {
+    p.trim_end_matches('/').rsplit('/').next().unwrap_or(p).to_string()
+}
+
+pub fn context_notes<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut notes: Vec<String> = Vec::new();
+    let mut instr: Vec<String> = Vec::new();
+    let mut outside = 0usize;
+    let mut skills = 0usize;
+    let mut listing: Option<usize> = None;
+    let mut push = |notes: &mut Vec<String>, s: &str| {
+        if !notes.iter().any(|n| n == s) {
+            notes.push(s.to_string());
+        }
+    };
+    let mut cwd: Option<String> = None;
+    let all: Vec<&str> = texts.collect();
+    for t in &all {
+        for l in t.lines() {
+            let l = l.trim();
+            if let Some(rest) = l.strip_prefix("Working directory:").or_else(|| l.strip_prefix("Primary working directory:")) {
+                if cwd.is_none() {
+                    cwd = Some(rest.trim().to_string());
+                }
+            }
+            if let Some(rest) = l.strip_prefix("<cwd>") {
+                if cwd.is_none() {
+                    cwd = Some(rest.trim_end_matches("</cwd>").trim().to_string());
+                }
+            }
+        }
+    }
+    for t in &all {
+        if t.contains("# gitStatus") || (t.contains("Current branch:") && t.contains("Status:")) {
+            push(&mut notes, "git status");
+        }
+        if t.contains("# userEmail") || t.contains("user's email address is") {
+            push(&mut notes, "email");
+        }
+        if t.contains("# AGENTS.md instructions") {
+            push(&mut notes, "AGENTS.md");
+        }
+        if t.contains("<environment_context>") || t.contains("<env>") || t.contains("Primary working directory:") {
+            push(&mut notes, "cwd");
+        }
+        if t.contains("<skills_instructions>") || t.contains("The following skills are available") {
+            push(&mut notes, "skills list");
+        }
+        if t.contains("<session_context>") && t.contains("Directory Structure") {
+            let n = t.lines().filter(|l| l.contains("├───") || l.contains("└───")).count();
+            listing = Some(listing.unwrap_or(0).max(n));
+        }
+        skills += t.matches("<skill>").count();
+        for l in t.lines() {
+            let l = l.trim();
+            let p = l
+                .strip_prefix("Instructions from: ")
+                .or_else(|| l.strip_prefix("Contents of ").map(|r| r.split(" (").next().unwrap_or(r).trim_end_matches(':')));
+            if let Some(p) = p {
+                let p = p.trim().to_string();
+                if (p.starts_with('/') || p.starts_with('~')) && !instr.contains(&p) {
+                    if let Some(c) = &cwd {
+                        if !p.starts_with(c.as_str()) {
+                            outside += 1;
+                        }
+                    }
+                    instr.push(p);
+                }
+            }
+        }
+    }
+    if let Some(n) = listing {
+        notes.insert(0, format!("directory listing ({n} entries)"));
+    }
+    if !instr.is_empty() {
+        let mut s = plural(instr.len(), "instruction file", "instruction files");
+        if outside > 0 {
+            s.push_str(&format!(" ({outside} from outside the project)"));
+        }
+        notes.push(s);
+    }
+    if skills > 0 {
+        notes.retain(|n| n != "skills list");
+        notes.push(plural(skills, "skill", "skills"));
+    }
+    if let Some(c) = cwd {
+        if let Some(i) = notes.iter().position(|n| n == "cwd") {
+            notes[i] = format!("cwd {}", folder_name(&c));
+        }
+    }
+    notes
+}
+
+pub fn render_tool_defs(tools: &[&Value], out: &mut String) {
+    if tools.is_empty() {
+        return;
+    }
+    section(out, &format!("tool definitions ({})", tools.len()));
+    for t in tools {
+        let f = t.get("function").unwrap_or(t);
+        let def = f.get("definition").unwrap_or(f);
+        let name = def.get("name").and_then(|n| n.as_str()).or_else(|| def.get("type").and_then(|n| n.as_str())).unwrap_or("?");
+        out.push_str(&format!("[{name}]\n"));
+        if let Some(d) = def.get("description").and_then(|d| d.as_str()) {
+            out.push_str(d);
+            if !d.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        for k in ["input_schema", "parameters", "parametersJsonSchema", "tools"] {
+            if let Some(s) = def.get(k) {
+                render::render_value(s, k, out, 1);
+            }
+        }
+    }
+}
+
+pub fn tool_name(t: &Value) -> String {
+    let f = t.get("function").unwrap_or(t);
+    let def = f.get("definition").unwrap_or(f);
+    def.get("name").and_then(|n| n.as_str()).or_else(|| def.get("type").and_then(|n| n.as_str())).unwrap_or("?").to_string()
 }

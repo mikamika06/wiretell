@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use tattle_detect::{FileIndex, MachineFacts};
+use wiretell_detect::{FileIndex, MachineFacts};
 
 #[derive(Debug, Clone)]
 pub struct Finding {
@@ -39,9 +39,9 @@ impl Detector {
     }
 
     pub fn scan(&self, text: &str) -> Vec<Finding> {
-        let mut found = tattle_detect::scan_all(text, self.index(), self.facts());
+        let mut found = wiretell_detect::scan_all(text, self.index(), self.facts());
         let mut extra = Vec::new();
-        for f in found.iter().filter(|f| f.kind == tattle_detect::Kind::Secret) {
+        for f in found.iter().filter(|f| f.kind == wiretell_detect::Kind::Secret) {
             let (Some(s), Some(e)) = (f.start, f.end) else { continue };
             if e <= s || e > text.len() || !text.is_char_boundary(s) || !text.is_char_boundary(e) {
                 continue;
@@ -51,7 +51,7 @@ impl Detector {
                 continue;
             }
             for (pos, _) in text.match_indices(needle) {
-                if pos != s && !found.iter().any(|g| g.kind == tattle_detect::Kind::Secret && g.start == Some(pos)) {
+                if pos != s && !found.iter().any(|g| g.kind == wiretell_detect::Kind::Secret && g.start == Some(pos)) {
                     let mut g = f.clone();
                     g.start = Some(pos);
                     g.end = Some(pos + needle.len());

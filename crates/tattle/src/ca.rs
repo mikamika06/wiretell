@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use hudsucker::certificate_authority::RcgenAuthority;
 use hudsucker::rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose,
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, GeneralSubtree, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose, NameConstraints,
 };
 use hudsucker::rustls::crypto::aws_lc_rs;
 use std::fs;
@@ -11,7 +11,54 @@ use std::path::Path;
 
 use crate::home;
 
-pub const CA_NAME: &str = "tattle local CA";
+pub const CA_NAME: &str = "wiretell local CA";
+pub const SYSTEM_CA_NAME: &str = "wiretell AI-apps CA";
+
+pub const SCOPE_DOMAINS: &[&str] = &[
+    "anthropic.com",
+    "claude.ai",
+    "claude.com",
+    "claudeusercontent.com",
+    "openai.com",
+    "chatgpt.com",
+    "oaiusercontent.com",
+    "oaistatic.com",
+    "sora.com",
+    "google.com",
+    "googleapis.com",
+    "gstatic.com",
+    "googleusercontent.com",
+    "app-measurement.com",
+    "google-analytics.com",
+    "cursor.sh",
+    "cursor.com",
+    "cursorapi.com",
+    "opencode.ai",
+    "models.dev",
+    "datadoghq.com",
+    "datadoghq.eu",
+    "browser-intake-datadoghq.com",
+    "sentry.io",
+    "statsig.com",
+    "statsigapi.net",
+    "featureassets.org",
+    "prodregistryv2.org",
+    "segment.io",
+    "segment.com",
+    "amplitude.com",
+    "mixpanel.com",
+    "posthog.com",
+    "growthbook.io",
+    "launchdarkly.com",
+    "intercom.io",
+    "honeycomb.io",
+];
+
+pub fn in_scope(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    let h = h.split(':').next().unwrap_or("");
+    SCOPE_DOMAINS.iter().any(|d| h == *d || h.ends_with(&format!(".{d}")))
+}
 
 pub fn ensure() -> Result<bool> {
     let cert = home::ca_cert();
@@ -29,7 +76,7 @@ pub fn ensure() -> Result<bool> {
     let mut dn = DistinguishedName::new();
     let host = hostname_short();
     dn.push(DnType::CommonName, format!("{CA_NAME} ({host})"));
-    dn.push(DnType::OrganizationName, "tattle");
+    dn.push(DnType::OrganizationName, "wiretell");
     params.distinguished_name = dn;
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![
@@ -130,6 +177,44 @@ fn write_bundle(ca_pem: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn ensure_system() -> Result<bool> {
+    let cert = home::system_ca_cert();
+    let key = home::system_ca_key();
+    if cert.exists() && key.exists() {
+        return Ok(false);
+    }
+    fs::create_dir_all(home::ca_dir())?;
+    set_mode(&home::ca_dir(), 0o700);
+    let kp = KeyPair::generate().context("generate system CA key")?;
+    let mut params = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, format!("{SYSTEM_CA_NAME} ({})", hostname_short()));
+    dn.push(DnType::OrganizationName, "wiretell");
+    params.distinguished_name = dn;
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign, KeyUsagePurpose::DigitalSignature];
+    params.name_constraints = Some(NameConstraints {
+        permitted_subtrees: SCOPE_DOMAINS.iter().map(|d| GeneralSubtree::DnsName(d.to_string())).collect(),
+        excluded_subtrees: vec![],
+    });
+    let now = time_now();
+    params.not_before = now - hudsucker_time_days(1);
+    params.not_after = now + hudsucker_time_days(825);
+    let cert_obj = params.self_signed(&kp).context("self-sign system CA")?;
+    write_private(&key, kp.serialize_pem().as_bytes())?;
+    fs::write(&cert, cert_obj.pem())?;
+    Ok(true)
+}
+
+pub fn system_authority() -> Result<RcgenAuthority> {
+    ensure_system()?;
+    let key_pem = fs::read_to_string(home::system_ca_key())?;
+    let cert_pem = fs::read_to_string(home::system_ca_cert())?;
+    let kp = KeyPair::from_pem(&key_pem).context("parse system CA key")?;
+    let issuer = Issuer::from_ca_cert_pem(&cert_pem, kp).context("parse system CA cert")?;
+    Ok(RcgenAuthority::new(issuer, 1000, aws_lc_rs::default_provider()))
+}
+
 pub fn authority() -> Result<RcgenAuthority> {
     ensure()?;
     let key_pem = fs::read_to_string(home::ca_key())?;
@@ -139,10 +224,10 @@ pub fn authority() -> Result<RcgenAuthority> {
     Ok(RcgenAuthority::new(issuer, 1000, aws_lc_rs::default_provider()))
 }
 
-pub fn sha256_fingerprint() -> Option<String> {
+pub fn sha256_fingerprint_of(file: &std::path::Path) -> Option<String> {
     let out = std::process::Command::new("openssl")
         .args(["x509", "-noout", "-fingerprint", "-sha256", "-in"])
-        .arg(home::ca_cert())
+        .arg(file)
         .output()
         .ok()?;
     let s = String::from_utf8_lossy(&out.stdout);

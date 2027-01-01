@@ -26,7 +26,6 @@ impl Method {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum CertSwitch {
     Spki,
-    IgnoreAll,
     None,
 }
 
@@ -172,7 +171,7 @@ fn marker_for(method: Method, port: u16) -> String {
     }
 }
 
-fn captured_by_tattle(args: &str) -> Option<Value> {
+fn captured_by_wiretell(args: &str) -> Option<Value> {
     undo::proxy_files().into_iter().map(|p| p.v).find(|v| {
         let m = v["marker"].as_str().unwrap_or("");
         !m.is_empty() && args.contains(m) && undo::pid_alive(v["pid"].as_i64().unwrap_or(0) as i32)
@@ -204,6 +203,26 @@ fn quit_pid(pid: i32, wait: Duration) -> bool {
     false
 }
 
+fn gui_env(port: u16) -> Result<Vec<(String, String)>> {
+    let bundle = trust::system_bundle()?.display().to_string();
+    let cert = home::system_ca_cert().display().to_string();
+    let run_cert = home::ca_cert().display().to_string();
+    let run_bundle = home::ca_bundle().display().to_string();
+    Ok(run::proxy_env(port)
+        .into_iter()
+        .map(|(k, v)| {
+            let v = if v == run_cert {
+                cert.clone()
+            } else if v == run_bundle {
+                bundle.clone()
+            } else {
+                v
+            };
+            (k, v)
+        })
+        .collect())
+}
+
 pub struct OpenOpts {
     pub app: String,
     pub project: Option<PathBuf>,
@@ -211,33 +230,35 @@ pub struct OpenOpts {
     pub background: bool,
     pub all_hosts: bool,
     pub ignore_cert_errors: bool,
+    pub admin_prompt: bool,
 }
 
 pub fn open(o: OpenOpts) -> Result<i32> {
     if !cfg!(target_os = "macos") {
-        bail!("tattle open works on macOS only; on Linux use `tattle run` or `tattle proxy`");
+        bail!("wiretell open works on macOS only; on Linux use `wiretell run` or `wiretell proxy`");
     }
     let t = resolve(&o.app)?;
     ca::ensure()?;
-    for msg in sysproxy::restore_stale() {
-        eprintln!("tattle: {msg} (left over from a capture that did not finish)");
+    ca::ensure_system()?;
+    for msg in sysproxy::restore_stale(sysproxy::pick_elevation(o.admin_prompt).unwrap_or(sysproxy::Elevation::None)) {
+        eprintln!("wiretell: {msg} (left over from a capture that did not finish)");
     }
     let project = run::project_for(o.project.as_deref());
     let running = instances(&t.exe);
     let mut attach_pid: Option<i32> = None;
     if let Some((pid, args)) = running.first() {
-        if let Some(v) = captured_by_tattle(args) {
+        if let Some(v) = captured_by_wiretell(args).filter(|_| !o.restart) {
             println!(
-                "{} is already captured by tattle: session {} on 127.0.0.1:{} (pid {pid})",
+                "{} is already captured by wiretell: session {} on 127.0.0.1:{} (pid {pid})",
                 t.name,
                 v["session"].as_i64().unwrap_or(0),
                 v["port"].as_i64().unwrap_or(0)
             );
             return Ok(0);
         }
-        let restart = o.restart || ask(&format!("{} is running (pid {pid}). Quit it and reopen it through tattle?", t.name));
+        let restart = o.restart || ask(&format!("{} is running (pid {pid}). Quit it and reopen it through wiretell?", t.name));
         if restart {
-            eprintln!("tattle: quitting {} (pid {pid})", t.name);
+            eprintln!("wiretell: quitting {} (pid {pid})", t.name);
             if !quit_pid(*pid, Duration::from_secs(20)) {
                 bail!("{} (pid {pid}) did not quit within 20 s; quit it yourself and run this again", t.name);
             }
@@ -245,12 +266,12 @@ pub fn open(o: OpenOpts) -> Result<i32> {
         } else if t.method == Method::System {
             attach_pid = Some(*pid);
             eprintln!(
-                "tattle: {} is already running (pid {pid}); capturing its new connections only. Use --restart to see its startup traffic.",
+                "wiretell: {} is already running (pid {pid}); capturing its new connections only. Use --restart to see its startup traffic.",
                 t.name
             );
         } else {
             bail!(
-                "{} is running (pid {pid}) and must be restarted for tattle to see its traffic. Quit it first, or run: tattle open {} --restart",
+                "{} is running (pid {pid}) and must be restarted for wiretell to see its traffic. Quit it first, or run: wiretell open {} --restart",
                 t.name,
                 o.app
             );
@@ -259,7 +280,7 @@ pub fn open(o: OpenOpts) -> Result<i32> {
     if t.method == Method::System {
         if let Some(e) = sysproxy::live_autoproxy_owner() {
             bail!(
-                "another capture ({}) already uses the system proxy; stop it first (quit that app or run tattle undo)",
+                "another capture ({}) already uses the system proxy; stop it first (quit that app or run wiretell undo)",
                 e["app"].as_str().unwrap_or("?")
             );
         }
@@ -274,7 +295,9 @@ pub fn open(o: OpenOpts) -> Result<i32> {
         .arg("--bundle")
         .arg(&t.bundle)
         .arg("--ready")
-        .arg(&ready);
+        .arg(&ready)
+        .arg("--log")
+        .arg(&log);
     if let Some(p) = &project {
         cmd.arg("--project").arg(p);
     }
@@ -292,7 +315,7 @@ pub fn open(o: OpenOpts) -> Result<i32> {
             Ok(())
         });
     }
-    let mut child = cmd.spawn().context("could not start the tattle proxy")?;
+    let mut child = cmd.spawn().context("could not start the wiretell proxy")?;
     let start = Instant::now();
     let info: Value = loop {
         if let Some(v) = std::fs::read_to_string(&ready).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
@@ -300,13 +323,13 @@ pub fn open(o: OpenOpts) -> Result<i32> {
         }
         if let Ok(Some(st)) = child.try_wait() {
             let tail = std::fs::read_to_string(&log).unwrap_or_default();
-            bail!("the tattle proxy exited ({st}) before it was ready: {}", tail.trim());
+            bail!("the wiretell proxy exited ({st}) before it was ready: {}", tail.trim());
         }
         if start.elapsed() > Duration::from_secs(20) {
             unsafe {
                 libc::kill(child.id() as i32, libc::SIGTERM);
             }
-            bail!("the tattle proxy did not start within 20 s (log: {})", log.display());
+            bail!("the wiretell proxy did not start within 20 s (log: {})", log.display());
         }
         std::thread::sleep(Duration::from_millis(50));
     };
@@ -318,6 +341,17 @@ pub fn open(o: OpenOpts) -> Result<i32> {
     let port = info["port"].as_u64().unwrap_or(0) as u16;
     let session = info["session"].as_i64().unwrap_or(0);
     let proxy_pid = child.id() as i32;
+    if t.method == Method::System {
+        let service = info["service"].as_str().unwrap_or("");
+        let pac_url = info["pac_url"].as_str().unwrap_or("");
+        if let Err(e) = sysproxy::apply_pac(service, pac_url, &t.name, proxy_pid, sysproxy::pick_elevation(o.admin_prompt)) {
+            unsafe {
+                libc::kill(proxy_pid, libc::SIGTERM);
+            }
+            let _ = child.wait();
+            return Err(e);
+        }
+    }
     if attach_pid.is_none() {
         let mut open = Command::new("/usr/bin/open");
         if o.background {
@@ -326,13 +360,13 @@ pub fn open(o: OpenOpts) -> Result<i32> {
         open.arg("-n").arg("-a").arg(&t.bundle);
         let mut args: Vec<String> = Vec::new();
         if t.method == Method::Chromium {
-            for (k, v) in run::proxy_env(port) {
+            for (k, v) in gui_env(info["env_port"].as_u64().map(|p| p as u16).unwrap_or(port))? {
                 open.arg("--env").arg(format!("{k}={v}"));
             }
             args.push(marker_for(Method::Chromium, port));
             match (o.ignore_cert_errors, t.cert) {
                 (_, CertSwitch::None) => {}
-                (true, _) | (_, CertSwitch::IgnoreAll) => args.push("--ignore-certificate-errors".into()),
+                (true, _) => args.push("--ignore-certificate-errors".into()),
                 (false, CertSwitch::Spki) => args.push(format!("--ignore-certificate-errors-spki-list={}", trust::spki_sha256_b64()?)),
             }
         }
@@ -359,7 +393,7 @@ pub fn open(o: OpenOpts) -> Result<i32> {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
-    println!("tattle: capturing {} through 127.0.0.1:{port} (session {session})", t.name);
+    println!("wiretell: capturing {} through 127.0.0.1:{port} (session {session})", t.name);
     match app_pid {
         Some(p) => println!("  app pid  {p}"),
         None => println!("  app      not seen yet; the proxy waits up to 90 s for it to start"),
@@ -369,8 +403,8 @@ pub fn open(o: OpenOpts) -> Result<i32> {
             "  method   Chromium switches ({}), no system changes",
             match (o.ignore_cert_errors, t.cert) {
                 (_, CertSwitch::None) => "--proxy-server only; the app refuses certificate switches",
-                (true, _) | (_, CertSwitch::IgnoreAll) => "--ignore-certificate-errors",
-                (false, CertSwitch::Spki) => "certificate check limited to the tattle CA",
+                (true, _) => "--ignore-certificate-errors",
+                (false, CertSwitch::Spki) => "certificate check limited to the wiretell CA",
             }
         ),
         Method::System => println!(
@@ -380,19 +414,20 @@ pub fn open(o: OpenOpts) -> Result<i32> {
         ),
     }
     if t.needs_trust() && !info["trusted"].as_bool().unwrap_or(false) {
-        println!("  note     the tattle CA is not trusted yet, so tattle lists hosts only and passes content through. Run `tattle trust` once to see content.");
+        println!("  note     the wiretell CA is not trusted yet, so wiretell lists hosts only and passes content through. Run `wiretell trust` once to see content.");
     }
     if let Some(p) = &project {
         println!("  project  {}", home::tilde(p));
     }
-    println!("  watch    tattle log --session {session}");
-    println!("  stop     quit {}, or run tattle undo", t.name);
+    println!("  watch    wiretell log --session {session}");
+    println!("  stop     quit {}, or run wiretell undo", t.name);
     Ok(0)
 }
 
 pub struct ServeOpts {
     pub bundle: PathBuf,
     pub ready: PathBuf,
+    pub log: Option<PathBuf>,
     pub project: Option<PathBuf>,
     pub app_pid: Option<i32>,
     pub all_hosts: bool,
@@ -421,10 +456,11 @@ pub fn serve(o: ServeOpts) -> Result<()> {
 fn serve_inner(o: ServeOpts) -> Result<()> {
     let t = resolve(&o.bundle.display().to_string())?;
     ca::ensure()?;
+    ca::ensure_system()?;
     let db = home::db();
     let conn = store::open(&db)?;
     let project_s = o.project.as_ref().map(|p| p.display().to_string());
-    let command = format!("tattle open {} [{}]", t.bundle.display(), t.method.as_str());
+    let command = format!("wiretell open {} [{}]", t.bundle.display(), t.method.as_str());
     let sid = store::create_session(
         &conn,
         &store::NewSession {
@@ -442,19 +478,19 @@ fn serve_inner(o: ServeOpts) -> Result<()> {
     proxy::tls_watch::install(writer.sender());
     let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
     let port = listener.local_addr()?.port();
-    let mut change_id: Option<String> = None;
     let mut service = String::new();
+    let mut pac_url = String::new();
     let mut trusted = false;
     let mut pac_port = 0u16;
     if t.needs_trust() {
         trusted = trust::is_trusted();
     }
-    let running = if t.needs_trust() {
+    let gate: Option<proxy::Gate> = if t.needs_trust() && !(trusted && t.method == Method::Chromium) {
         let procs = if t.method == Method::System { Some(Arc::new(sysproxy::AppProcs::new(&t.bundle, port))) } else { None };
         let tx = std::sync::Mutex::new(writer.sender());
         let seen = std::sync::Mutex::new(std::collections::HashMap::<String, Instant>::new());
         let gate_trusted = trusted;
-        let gate: proxy::Gate = Arc::new(move |client, authority| {
+        Some(Arc::new(move |client, authority| {
             if let Some(procs) = &procs {
                 if !procs.owns(client) {
                     return false;
@@ -474,29 +510,33 @@ fn serve_inner(o: ServeOpts) -> Result<()> {
                     ts: store::now(),
                     host,
                     port: p,
-                    error: "not decrypted: the tattle CA is not trusted on this Mac (run `tattle trust`); host seen, content passed through".into(),
+                    error: "not decrypted: the wiretell CA is not trusted on this Mac (run `wiretell trust`); host seen, content passed through".into(),
                 });
             }
             false
-        });
-        let r = rt.block_on(proxy::start_gated(listener, writer.sender(), if trusted && t.method == Method::Chromium { None } else { Some(gate) }))?;
-        if t.method == Method::Chromium {
-            r
-        } else {
+        }))
+    } else {
+        None
+    };
+    let hosts_only = gate.is_some() && !trusted;
+    let running = rt.block_on(proxy::start_scoped(listener, writer.sender(), gate, proxy::CaKind::System))?;
+    let mut env_port = port;
+    let mut env_running = None;
+    if t.method == Method::Chromium && hosts_only {
+        let l2 = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
+        env_port = l2.local_addr()?.port();
+        env_running = Some(rt.block_on(proxy::start_scoped(l2, writer.sender(), None, proxy::CaKind::System))?);
+    }
+    if t.method == Method::System {
         let pac_listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
         pac_port = pac_listener.local_addr()?.port();
         let hosts = if o.all_hosts { Vec::new() } else { sysproxy::hosts_for(&t.id) };
         rt.spawn(sysproxy::serve_pac(pac_listener, sysproxy::pac_script(port, &hosts)));
         service = sysproxy::primary_service()?;
-        let url = format!("http://127.0.0.1:{pac_port}/tattle-{sid}.pac");
-        change_id = Some(sysproxy::apply_pac(&service, &url, &t.name)?);
-        println!("system proxy: PAC {url} on {service}");
-        r
-        }
-    } else {
-        rt.block_on(proxy::start(listener, writer.sender()))?
-    };
-    store::update_session_port(&conn, sid, port as i64, None)?;
+        pac_url = format!("http://127.0.0.1:{pac_port}/wiretell-{sid}.pac");
+        println!("PAC {pac_url} for {service}");
+    }
+    store::update_session_port(&conn, sid, port as i64, o.app_pid.map(|p| p as i64))?;
     std::fs::create_dir_all(home::run_dir())?;
     let pidfile = home::run_dir().join(format!("proxy-{port}.json"));
     let marker = marker_for(t.method, port);
@@ -515,8 +555,8 @@ fn serve_inner(o: ServeOpts) -> Result<()> {
         "app_pid": o.app_pid,
     });
     write_json(&pidfile, &pf);
-    write_json(&o.ready, &json!({"port": port, "session": sid, "service": service, "trusted": trusted}));
-    println!("tattle proxy for {} on 127.0.0.1:{port} (session {sid})", t.name);
+    write_json(&o.ready, &json!({"port": port, "env_port": env_port, "session": sid, "service": service, "pac_url": pac_url, "trusted": trusted}));
+    println!("wiretell proxy for {} on 127.0.0.1:{port} (session {sid})", t.name);
     let exe_s = t.exe.display().to_string();
     let app_pid = o.app_pid;
     let outcome = rt.block_on(async {
@@ -555,25 +595,45 @@ fn serve_inner(o: ServeOpts) -> Result<()> {
         }
     });
     println!("ending: {outcome}");
-    if let Some(id) = &change_id {
-        if let Some(e) = undo::changes().into_iter().find(|x| x["id"].as_str() == Some(id.as_str())) {
-            match sysproxy::restore(&e) {
-                Ok(msg) => {
-                    println!("{msg}");
-                    let _ = undo::remove_change(id);
-                }
-                Err(err) => eprintln!("tattle: could not restore the system proxy: {err:#} (run tattle undo)"),
+    let me = std::process::id() as i64;
+    for e in undo::changes().into_iter().filter(|x| x["kind"].as_str() == Some("autoproxy") && x["owner_pid"].as_i64() == Some(me)) {
+        let id = e["id"].as_str().unwrap_or("").to_string();
+        let done = if e["elevated"].as_bool().unwrap_or(false) {
+            let flag = sysproxy::guard_done_path(me as i32);
+            let _ = std::fs::write(&flag, b"");
+            let back = sysproxy::wait_restored(&e, Duration::from_secs(8));
+            let _ = std::fs::remove_file(&flag);
+            if back {
+                Ok(format!("restored the system proxy on {}", e["service"].as_str().unwrap_or("?")))
+            } else {
+                Err(anyhow::anyhow!("the root guard did not put it back"))
             }
+        } else {
+            sysproxy::restore(&e, sysproxy::Elevation::None)
+        };
+        match done {
+            Ok(msg) => {
+                println!("{msg}");
+                let _ = undo::remove_change(&id);
+            }
+            Err(err) => eprintln!("wiretell: could not restore the system proxy: {err:#} (run wiretell undo)"),
         }
     }
     rt.block_on(async {
         running.drain(Duration::from_secs(3)).await;
         running.stop().await;
+        if let Some(r) = env_running {
+            r.drain(Duration::from_secs(1)).await;
+            r.stop().await;
+        }
     });
     writer.flush();
     store::end_session(&conn, sid, None)?;
     writer.stop();
     let _ = std::fs::remove_file(&pidfile);
     rt.shutdown_timeout(Duration::from_millis(500));
+    if let Some(l) = &o.log {
+        let _ = std::fs::remove_file(l);
+    }
     Ok(())
 }

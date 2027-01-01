@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tattle"]
+members = ["crates/tattle", "crates/tattle-detect"]
 
 [profile.release]
 opt-level = 3

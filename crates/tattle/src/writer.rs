@@ -21,6 +21,7 @@ pub enum Msg {
         error: Option<String>,
     },
     TlsFail { ts: f64, host: String, port: u16, error: String },
+    Passthrough { ts: f64, host: String, port: u16 },
     Flush(SyncSender<()>),
     Stop,
 }
@@ -43,9 +44,9 @@ impl Writer {
         let conn = store::open(&cfg.db)?;
         let detector = Arc::new(Detector::new(cfg.project.as_deref()));
         let warm = detector.clone();
-        std::thread::Builder::new().name("tattle-index".into()).spawn(move || warm.warm())?;
+        std::thread::Builder::new().name("wiretell-index".into()).spawn(move || warm.warm())?;
         let handle = std::thread::Builder::new()
-            .name("tattle-writer".into())
+            .name("wiretell-writer".into())
             .spawn(move || run(conn, cfg, detector, rx))?;
         Ok(Writer { tx, handle: Some(handle) })
     }
@@ -77,7 +78,7 @@ fn run(conn: Connection, cfg: WriterCfg, detector: Arc<Detector>, rx: Receiver<M
                 Ok(id) => {
                     pending.insert(key, id);
                 }
-                Err(e) => eprintln!("tattle: could not store flow: {e}"),
+                Err(e) => eprintln!("wiretell: could not store flow: {e}"),
             },
             Msg::Response { key, status, res_body, res_wire_bytes, res_truncated, duration_ms, error } => {
                 if let Some(id) = pending.remove(&key) {
@@ -86,6 +87,9 @@ fn run(conn: Connection, cfg: WriterCfg, detector: Arc<Detector>, rx: Receiver<M
             }
             Msg::TlsFail { ts, host, port, error } => {
                 let _ = insert_tls_fail(&conn, &cfg, ts, &host, port, &error);
+            }
+            Msg::Passthrough { ts, host, port } => {
+                let _ = insert_passthrough(&conn, &cfg, ts, &host, port);
             }
             Msg::Flush(done) => {
                 let _ = done.send(());
@@ -219,11 +223,20 @@ fn update_response(conn: &Connection, id: i64, status: Option<u16>, res_body: &[
     Ok(())
 }
 
+fn insert_passthrough(conn: &Connection, cfg: &WriterCfg, ts: f64, host: &str, port: u16) -> anyhow::Result<()> {
+    let vendor = decode::vendor_of(host);
+    conn.execute(
+        "INSERT INTO flows(session_id, ts, app_id, vendor, kind, event, summary, method, scheme, host, port, path) VALUES (?1,?2,?3,?4,'passthrough','not read',?5,'CONNECT','https',?6,?7,'')",
+        params![cfg.session_id, ts, cfg.app_id, vendor, "passed through unread: not an AI vendor's domain, so wiretell's certificate cannot sign for it", host, port],
+    )?;
+    Ok(())
+}
+
 fn insert_tls_fail(conn: &Connection, cfg: &WriterCfg, ts: f64, host: &str, port: u16, error: &str) -> anyhow::Result<()> {
     let vendor = decode::vendor_of(host);
     conn.execute(
         "INSERT INTO flows(session_id, ts, app_id, vendor, kind, event, summary, method, scheme, host, port, path, error) VALUES (?1,?2,?3,?4,'tls_fail','tls refused',?5,'CONNECT','https',?6,?7,'',?8)",
-        params![cfg.session_id, ts, cfg.app_id, vendor, "refused tattle's certificate: content not visible (pinned or CA not trusted)", host, port, error],
+        params![cfg.session_id, ts, cfg.app_id, vendor, "refused wiretell's certificate: content not visible (pinned or CA not trusted)", host, port, error],
     )?;
     Ok(())
 }

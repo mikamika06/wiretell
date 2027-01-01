@@ -21,18 +21,46 @@ impl Paint {
     pub fn red(&self, s: &str) -> String {
         self.wrap("1;31", s)
     }
-    pub fn yellow(&self, s: &str) -> String {
-        self.wrap("33", s)
-    }
-    pub fn magenta(&self, s: &str) -> String {
-        self.wrap("35", s)
-    }
     pub fn dim(&self, s: &str) -> String {
         self.wrap("2", s)
+    }
+    pub fn grey(&self, s: &str) -> String {
+        self.wrap("90", s)
+    }
+    pub fn by_kind(&self, kind: &str, s: &str) -> String {
+        match tone(kind) {
+            Tone::Asked => self.grey(s),
+            Tone::Neutral => s.to_string(),
+            Tone::NotAsked => self.red(s),
+        }
     }
     pub fn bold(&self, s: &str) -> String {
         self.wrap("1", s)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone {
+    Asked,
+    Neutral,
+    NotAsked,
+}
+
+pub const ASKED_KINDS: &[&str] = &["model", "mcp", "files", "auth"];
+pub const ASKED_SQL: &str = "('model','mcp','files','auth')";
+
+pub fn tone(kind: &str) -> Tone {
+    if ASKED_KINDS.contains(&kind) {
+        Tone::Asked
+    } else if kind == "update" || kind == "passthrough" {
+        Tone::Neutral
+    } else {
+        Tone::NotAsked
+    }
+}
+
+pub fn asked(kind: &str) -> bool {
+    tone(kind) == Tone::Asked
 }
 
 pub struct SessionRow {
@@ -70,22 +98,26 @@ pub struct HostRow {
     pub n: i64,
     pub bytes: i64,
     pub kinds: String,
+    pub asked: bool,
+    pub neutral: bool,
 }
 
 pub fn hosts(conn: &Connection, sid: i64) -> Result<Vec<HostRow>> {
-    let mut st = conn.prepare(
-        "SELECT host, COUNT(*), COALESCE(SUM(LENGTH(req_body)),0), GROUP_CONCAT(kind) FROM flows WHERE session_id = ?1 AND kind != 'tls_fail' GROUP BY host ORDER BY 3 DESC",
-    )?;
+    let sql = format!(
+        "SELECT host, COUNT(*), COALESCE(SUM(LENGTH(req_body)),0), GROUP_CONCAT(kind), kind IN {ASKED_SQL} AS asked FROM flows WHERE session_id = ?1 AND kind NOT IN ('tls_fail','passthrough') GROUP BY host, asked ORDER BY asked DESC, 3 DESC"
+    );
+    let mut st = conn.prepare(&sql)?;
     let rows = st
         .query_map([sid], |r| {
             let kinds: String = r.get::<_, Option<String>>(3)?.unwrap_or_default();
-            Ok(HostRow { host: r.get(0)?, n: r.get(1)?, bytes: r.get(2)?, kinds })
+            Ok(HostRow { host: r.get(0)?, n: r.get(1)?, bytes: r.get(2)?, kinds, asked: r.get::<_, i64>(4)? != 0, neutral: false })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows
         .into_iter()
         .map(|mut h| {
             let names: Vec<String> = h.kinds.split(',').map(String::from).collect();
+            h.neutral = !h.asked && names.iter().all(|k| tone(k) == Tone::Neutral);
             h.kinds = crate::decode::count_names(&names, 4);
             h
         })
@@ -99,12 +131,14 @@ pub struct FindingAgg {
     pub severity: i64,
     pub flows: i64,
     pub first_flow: i64,
+    pub unasked_flows: i64,
 }
 
 pub fn findings_agg(conn: &Connection, sid: i64) -> Result<Vec<FindingAgg>> {
-    let mut st = conn.prepare(
-        "SELECT kind, label, MAX(COALESCE(detail,'')), MAX(severity), COUNT(DISTINCT flow_id), MIN(flow_id) FROM findings WHERE session_id = ?1 GROUP BY kind, label ORDER BY MAX(severity) DESC, kind, label",
-    )?;
+    let sql = format!(
+        "SELECT fi.kind, fi.label, MAX(COALESCE(fi.detail,'')), MAX(fi.severity), COUNT(DISTINCT fi.flow_id), MIN(fi.flow_id), COUNT(DISTINCT CASE WHEN f.kind NOT IN {ASKED_SQL} THEN fi.flow_id END) FROM findings fi JOIN flows f ON f.id = fi.flow_id WHERE fi.session_id = ?1 GROUP BY fi.kind, fi.label ORDER BY MAX(fi.severity) DESC, fi.kind, fi.label"
+    );
+    let mut st = conn.prepare(&sql)?;
     let rows = st
         .query_map([sid], |r| {
             Ok(FindingAgg {
@@ -114,10 +148,35 @@ pub fn findings_agg(conn: &Connection, sid: i64) -> Result<Vec<FindingAgg>> {
                 severity: r.get(3)?,
                 flows: r.get(4)?,
                 first_flow: r.get(5)?,
+                unasked_flows: r.get(6)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+pub struct Split {
+    pub asked_n: i64,
+    pub asked_bytes: i64,
+    pub unasked_n: i64,
+    pub unasked_bytes: i64,
+    pub unasked_hosts: i64,
+    pub tls: i64,
+    pub secrets: i64,
+}
+
+pub fn split(conn: &Connection, sid: i64) -> Result<Split> {
+    let sql = format!(
+        "SELECT COALESCE(SUM(kind IN {ASKED_SQL}),0), COALESCE(SUM(CASE WHEN kind IN {ASKED_SQL} THEN LENGTH(req_body) END),0), COALESCE(SUM(kind NOT IN {ASKED_SQL} AND kind NOT IN ('tls_fail','update','passthrough')),0), COALESCE(SUM(CASE WHEN kind NOT IN {ASKED_SQL} AND kind NOT IN ('tls_fail','update','passthrough') THEN LENGTH(req_body) END),0), COUNT(DISTINCT CASE WHEN kind NOT IN {ASKED_SQL} AND kind NOT IN ('update','passthrough') THEN host END), COALESCE(SUM(kind='tls_fail'),0) FROM flows WHERE session_id = ?1"
+    );
+    let (asked_n, asked_bytes, unasked_n, unasked_bytes, unasked_hosts, tls) =
+        conn.query_row(&sql, [sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+    let secrets: i64 = conn.query_row("SELECT COUNT(DISTINCT label) FROM findings WHERE session_id = ?1 AND kind = 'secret'", [sid], |r| r.get(0))?;
+    Ok(Split { asked_n, asked_bytes, unasked_n, unasked_bytes, unasked_hosts, tls, secrets })
+}
+
+fn plural(n: i64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 fn secs(a: f64, b: Option<f64>) -> String {
@@ -133,64 +192,103 @@ fn secs(a: f64, b: Option<f64>) -> String {
 pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -> Result<()> {
     let p = Paint::stderr();
     let s = session(conn, sid)?;
-    let (n, sent, recv, tls): (i64, i64, i64, i64) = conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(LENGTH(req_body)),0), COALESCE(SUM(res_wire_bytes),0), COALESCE(SUM(kind='tls_fail'),0) FROM flows WHERE session_id = ?1",
+    let (n, sent, recv): (i64, i64, i64) = conn.query_row(
+        "SELECT COALESCE(SUM(kind NOT IN ('tls_fail','passthrough')),0), COALESCE(SUM(LENGTH(req_body)),0), COALESCE(SUM(res_wire_bytes),0) FROM flows WHERE session_id = ?1",
         [sid],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
+    let sp = split(conn, sid)?;
     let hs = hosts(conn, sid)?;
+    let fa = findings_agg(conn, sid)?;
     let cmd = s.command.clone().unwrap_or_else(|| s.app.clone());
     let cmd_short: String = if cmd.chars().count() > 60 { format!("{}…", cmd.chars().take(59).collect::<String>()) } else { cmd };
     writeln!(out)?;
     writeln!(
         out,
-        "{} {} · {} requests to {} hosts · sent {} · received {} · {}",
-        p.bold("tattle"),
+        "{} {} · {} · sent {} · received {} · {}",
+        p.bold("wiretell"),
         cmd_short,
-        n - tls,
-        hs.len(),
+        plural(n, "request", "requests"),
         human_bytes(sent as u64),
         human_bytes(recv as u64),
         secs(s.started_at, s.ended_at)
     )?;
-    let w = hs.iter().map(|h| h.host.len()).max().unwrap_or(10).min(44);
-    for h in hs.iter().take(12) {
-        writeln!(out, "  {:<w$}  {:>4} req  {:>9}  {}", h.host, h.n, human_bytes(h.bytes as u64), p.dim(&h.kinds), w = w)?;
+    let yes = sp.unasked_n > 0 || sp.secrets > 0 || sp.tls > 0;
+    let mut why: Vec<String> = Vec::new();
+    if sp.unasked_n > 0 {
+        why.push(format!("{} ({}) to {}", plural(sp.unasked_n, "request", "requests"), human_bytes(sp.unasked_bytes as u64), plural(sp.unasked_hosts, "host", "hosts")));
     }
-    if hs.len() > 12 {
-        writeln!(out, "  … {} more hosts", hs.len() - 12)?;
+    if sp.secrets > 0 {
+        why.push(plural(sp.secrets, "secret", "secrets"));
     }
-    if tls > 0 {
-        let mut st = conn.prepare("SELECT DISTINCT host FROM flows WHERE session_id = ?1 AND kind = 'tls_fail'")?;
-        let hosts: Vec<String> = st.query_map([sid], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        writeln!(out, "  {} {}", p.yellow("not visible (certificate refused):"), hosts.join(", "))?;
+    if sp.tls > 0 && sp.unasked_n == 0 {
+        why.push(format!("{} it would not let wiretell read", plural(sp.tls, "connection", "connections")));
     }
-    let fa = findings_agg(conn, sid)?;
+    let answer = if yes { p.red(&format!("Yes: {}", why.join(" · "))) } else { "No".to_string() };
+    writeln!(out, "  Sent anything you didn't ask for? {answer}")?;
     let proj = s.project.as_deref().map(|x| home::tilde(std::path::Path::new(x))).unwrap_or_else(|| "the project".into());
-    let files: Vec<&FindingAgg> = fa.iter().filter(|f| f.kind == "file").collect();
-    if !files.is_empty() {
-        let list: Vec<String> = files.iter().take(8).map(|f| format!("{} ({})", f.label, f.detail)).collect();
-        let more = if files.len() > 8 { format!(", +{} more", files.len() - 8) } else { String::new() };
-        writeln!(out, "  {} {}{}", p.yellow(&format!("sent {} file{} from {proj}:", files.len(), if files.len() == 1 { "" } else { "s" })), list.join(", "), more)?;
+    let w = hs.iter().map(|h| h.host.len()).max().unwrap_or(10).clamp(10, 40);
+    let asked_hosts: Vec<&HostRow> = hs.iter().filter(|h| h.asked).collect();
+    if !asked_hosts.is_empty() {
+        writeln!(out, "  {}", p.grey(&format!("asked for: {} · {}", plural(sp.asked_n, "request", "requests"), human_bytes(sp.asked_bytes as u64))))?;
+        for h in asked_hosts.iter().take(6) {
+            writeln!(out, "    {}", p.grey(&format!("{:<w$}  {:>4} req  {:>9}  {}", h.host, h.n, human_bytes(h.bytes as u64), h.kinds, w = w)))?;
+        }
+        let files: Vec<&FindingAgg> = fa.iter().filter(|f| f.kind == "file" && f.unasked_flows < f.flows).collect();
+        if !files.is_empty() {
+            let list: Vec<String> = files.iter().take(8).map(|f| format!("{} ({})", f.label, f.detail)).collect();
+            let more = if files.len() > 8 { format!(", +{} more", files.len() - 8) } else { String::new() };
+            writeln!(out, "    {}", p.grey(&format!("with {} from {proj}: {}{}", plural(files.len() as i64, "file", "files"), list.join(", "), more)))?;
+        }
     }
-    let diffs: Vec<&FindingAgg> = fa.iter().filter(|f| f.kind == "diff").collect();
+    let unasked_hosts: Vec<&HostRow> = hs.iter().filter(|h| !h.asked).collect();
+    if !unasked_hosts.is_empty() || sp.tls > 0 {
+        writeln!(out, "  {}", p.red(&format!("not asked for: {} · {}", plural(sp.unasked_n, "request", "requests"), human_bytes(sp.unasked_bytes as u64))))?;
+        for h in unasked_hosts.iter().take(10) {
+            let line = format!("{:<w$}  {:>4} req  {:>9}  {}", h.host, h.n, human_bytes(h.bytes as u64), h.kinds, w = w);
+            writeln!(out, "    {}", if h.neutral { line } else { p.red(&line) })?;
+        }
+        if unasked_hosts.len() > 10 {
+            writeln!(out, "    {}", p.red(&format!("… {} more hosts", unasked_hosts.len() - 10)))?;
+        }
+        if sp.tls > 0 {
+            let mut st = conn.prepare("SELECT DISTINCT host FROM flows WHERE session_id = ?1 AND kind = 'tls_fail'")?;
+            let hosts: Vec<String> = st.query_map([sid], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            writeln!(out, "    {} {}", p.red("content not visible (refused wiretell's certificate):"), hosts.join(", "))?;
+        }
+        let mut st = conn.prepare("SELECT DISTINCT host FROM flows WHERE session_id = ?1 AND kind = 'passthrough'")?;
+        let pass: Vec<String> = st.query_map([sid], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        if !pass.is_empty() {
+            writeln!(out, "    not read (not an AI vendor's domain, passed through untouched): {}", pass.join(", "))?;
+        }
+        let files: Vec<&FindingAgg> = fa.iter().filter(|f| (f.kind == "file" || f.kind == "diff") && f.unasked_flows > 0).collect();
+        if !files.is_empty() {
+            let list: Vec<String> = files.iter().take(8).map(|f| format!("{} ({})", f.label, f.detail)).collect();
+            writeln!(out, "    {}", p.red(&format!("with content of {} from {proj}: {}", plural(files.len() as i64, "file", "files"), list.join(", "))))?;
+        }
+        let ids: Vec<String> = fa.iter().filter(|f| f.kind == "identifier" && f.unasked_flows > 0).map(|f| f.label.trim_start_matches("your ").to_string()).collect();
+        if !ids.is_empty() {
+            writeln!(out, "    {}", p.red(&format!("with your {}", ids.join(", "))))?;
+        }
+    }
+    let diffs: Vec<&FindingAgg> = fa.iter().filter(|f| f.kind == "diff" && f.unasked_flows == 0).collect();
     if !diffs.is_empty() {
         let list: Vec<String> = diffs.iter().take(8).map(|f| format!("{} ({})", f.label, f.detail)).collect();
-        writeln!(out, "  {} {}", p.yellow(&format!("sent diffs of {} file{}:", diffs.len(), if diffs.len() == 1 { "" } else { "s" })), list.join(", "))?;
+        writeln!(out, "  {}", p.grey(&format!("diffs in the model requests: {}", list.join(", "))))?;
     }
     let secrets: Vec<&FindingAgg> = fa.iter().filter(|f| f.kind == "secret").collect();
     for f in secrets.iter().take(10) {
-        writeln!(out, "  {} {} {} {}", p.red("secret:"), p.red(&f.label), f.detail, p.dim(&format!("(flow {}, {} request{})", f.first_flow, f.flows, if f.flows == 1 { "" } else { "s" })))?;
+        let where_ = if f.unasked_flows > 0 { "also in requests you didn't ask for" } else { "inside the model request" };
+        writeln!(out, "  {} {} {}", p.red(&format!("secret: {} {}", f.label, f.detail)), p.red(&format!("({where_})")), p.dim(&format!("flow {}, {}", f.first_flow, plural(f.flows, "request", "requests"))))?;
     }
     if secrets.len() > 10 {
         writeln!(out, "  {}", p.red(&format!("… {} more secrets", secrets.len() - 10)))?;
     }
-    let ids: Vec<&FindingAgg> = fa.iter().filter(|f| f.kind == "identifier").collect();
-    if !ids.is_empty() {
-        let list: Vec<String> = ids.iter().map(|f| f.label.clone()).collect();
-        writeln!(out, "  {} {}", p.magenta("identifiers:"), list.join(", "))?;
+    let asked_ids: Vec<String> = fa.iter().filter(|f| f.kind == "identifier" && f.unasked_flows == 0).map(|f| f.label.trim_start_matches("your ").to_string()).collect();
+    if !asked_ids.is_empty() {
+        writeln!(out, "  {}", p.grey(&format!("in the model requests also: your {}", asked_ids.join(", "))))?;
     }
-    writeln!(out, "  {}", p.dim(&format!("details: tattle log -s {sid} · tattle show <id> · tattle report -s {sid}")))?;
+    writeln!(out, "  {}", p.dim(&format!("details: wiretell log -s {sid} · wiretell show <id> · wiretell report -s {sid}")))?;
     Ok(())
 }
 
@@ -242,19 +340,19 @@ pub fn print_log_after(conn: &Connection, session: Option<i64>, limit: i64, only
         let path_short: String = path.split('?').next().unwrap_or("").chars().take(40).collect();
         let st = status.map(|s| s.to_string()).unwrap_or_else(|| if err.is_some() { "err".into() } else { "-".into() });
         let mark = match sev {
+            0 => "  ".into(),
             3 => p.red(&format!("● {nf}")),
-            2 => p.yellow(&format!("● {nf}")),
-            1 => p.magenta(&format!("● {nf}")),
-            _ => "  ".into(),
+            _ if asked(&kind) => p.grey(&format!("● {nf}")),
+            _ => p.red(&format!("● {nf}")),
         };
         let summ: String = summary.chars().take(70).collect();
         writeln!(
             out,
-            "{:>6} {} {:<11} {:<9} {:<5} {:<28} {:<40} {:>9} {:>3} {} {}",
+            "{:>6} {} {:<11} {} {:<5} {:<28} {:<40} {:>9} {:>3} {} {}",
             id,
             p.dim(&t),
             app.chars().take(11).collect::<String>(),
-            kind,
+            p.by_kind(&kind, &format!("{kind:<9}")),
             method,
             host.chars().take(28).collect::<String>(),
             path_short,
@@ -297,7 +395,7 @@ pub fn flow_findings(conn: &Connection, id: i64) -> Result<Vec<FlowFinding>> {
     Ok(rows)
 }
 
-pub fn highlight(view: &str, fs: &[FlowFinding], p: &Paint, reveal: bool) -> String {
+pub fn highlight(view: &str, fs: &[FlowFinding], p: &Paint, reveal: bool, asked_flow: bool) -> String {
     let spans: Vec<(usize, usize, &FlowFinding)> = fs
         .iter()
         .filter_map(|f| match (f.start, f.end) {
@@ -332,13 +430,13 @@ pub fn highlight(view: &str, fs: &[FlowFinding], p: &Paint, reveal: bool) -> Str
                     out.push_str(&p.red(&view[a..b]));
                 } else {
                     if a == *s || a == skip_until {
-                        out.push_str(&p.red(&tattle_detect::mask_secret(&view[*s..*e])));
+                        out.push_str(&p.red(&wiretell_detect::mask_secret(&view[*s..*e])));
                     }
                     skip_until = *e;
                 }
             }
-            Some((_, _, f)) if f.kind == "identifier" => out.push_str(&p.magenta(&view[a..b])),
-            Some(_) => out.push_str(&p.yellow(&view[a..b])),
+            Some(_) if asked_flow => out.push_str(&p.grey(&view[a..b])),
+            Some(_) => out.push_str(&p.red(&view[a..b])),
             None => out.push_str(&view[a..b]),
         }
     }
@@ -380,6 +478,12 @@ pub fn show(conn: &Connection, id: i64, raw: bool, response: bool, reveal: bool)
         .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
         .unwrap_or_default();
     writeln!(out, "{} {} {}://{}{}", p.bold(&format!("#{id}")), method, scheme, host, path)?;
+    let verdict = match tone(&kind) {
+        Tone::Asked => p.grey(&format!("asked for: {kind}")),
+        Tone::Neutral => format!("not asked for, expected: {kind}"),
+        Tone::NotAsked => p.red(&format!("not asked for: {kind}")),
+    };
+    writeln!(out, "{verdict}")?;
     writeln!(
         out,
         "{}",
@@ -397,16 +501,12 @@ pub fn show(conn: &Connection, id: i64, raw: bool, response: bool, reveal: bool)
         writeln!(out, "{s}")?;
     }
     if let Some(e) = error {
-        writeln!(out, "{} {e}", p.yellow("error:"))?;
+        writeln!(out, "{} {e}", p.red("error:"))?;
     }
     let fs = flow_findings(conn, id)?;
     for f in &fs {
         let line = format!("{} {}: {} {}", f.kind, f.label, f.detail.clone().unwrap_or_default(), p.dim(&format!("[{}]", f.rule)));
-        let painted = match f.severity {
-            3 => p.red(&line),
-            2 => p.yellow(&line),
-            _ => p.magenta(&line),
-        };
+        let painted = if f.kind == "secret" || !asked(&kind) { p.red(&line) } else { p.grey(&line) };
         writeln!(out, "  {painted}")?;
     }
     writeln!(out)?;
@@ -433,7 +533,7 @@ pub fn show(conn: &Connection, id: i64, raw: bool, response: bool, reveal: bool)
         return Ok(());
     }
     if let Some(v) = view {
-        write!(out, "{}", highlight(&v, &fs, &p, reveal))?;
+        write!(out, "{}", highlight(&v, &fs, &p, reveal, asked(&kind)))?;
     }
     Ok(())
 }

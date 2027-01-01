@@ -1298,6 +1298,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "regex-automata"
 version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1599,30 +1611,6 @@ name = "tagptr"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
-
-[[package]]
-name = "tattle"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "brotli",
- "bytes",
- "chrono",
- "clap",
- "flate2",
- "futures",
- "http-body-util",
- "hudsucker",
- "libc",
- "rusqlite",
- "serde_json",
- "time",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "zstd",
-]
 
 [[package]]
 name = "thiserror"
@@ -2134,6 +2122,40 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "wiretell"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "brotli",
+ "bytes",
+ "chrono",
+ "clap",
+ "flate2",
+ "futures",
+ "http-body-util",
+ "hudsucker",
+ "libc",
+ "rusqlite",
+ "serde_json",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "wiretell-detect",
+ "zstd",
+]
+
+[[package]]
+name = "wiretell-detect"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex",
+]
 
 [[package]]
 name = "x509-parser"

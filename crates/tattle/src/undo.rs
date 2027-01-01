@@ -80,11 +80,11 @@ pub fn pid_args(pid: i32) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
-fn is_tattle(pid: i32) -> bool {
+fn is_wiretell(pid: i32) -> bool {
     match pid_args(pid) {
         Some(a) => {
             let exe = a.split_whitespace().next().unwrap_or("");
-            Path::new(exe).file_name().map(|n| n.to_string_lossy().starts_with("tattle")).unwrap_or(false)
+            Path::new(exe).file_name().map(|n| n.to_string_lossy().starts_with("wiretell") || n.to_string_lossy().starts_with("tattle")).unwrap_or(false)
         }
         None => false,
     }
@@ -138,11 +138,11 @@ pub fn undo(purge: bool) -> Result<i32> {
         let port = pf.v["port"].as_i64().unwrap_or(0);
         let app = pf.v["app"].as_str().or(pf.v["app_id"].as_str()).unwrap_or("?").to_string();
         let session = pf.v["session"].as_i64().unwrap_or(0);
-        if pid_alive(pid) && is_tattle(pid) {
+        if pid_alive(pid) && is_wiretell(pid) {
             if stop_pid(pid, Duration::from_secs(8)) {
-                did.push(format!("stopped tattle proxy pid {pid} ({app}, port {port}, session {session})"));
+                did.push(format!("stopped wiretell proxy pid {pid} ({app}, port {port}, session {session})"));
             } else {
-                did.push(format!("could not stop tattle proxy pid {pid}"));
+                did.push(format!("could not stop wiretell proxy pid {pid}"));
                 failed = true;
             }
         } else {
@@ -154,7 +154,7 @@ pub fn undo(purge: bool) -> Result<i32> {
             let marker = pf.v["marker"].as_str().unwrap_or("");
             if app_pid > 0 && !marker.is_empty() && pid_alive(app_pid) && pid_args(app_pid).map(|a| a.contains(marker)).unwrap_or(false) {
                 if stop_pid(app_pid, Duration::from_secs(15)) {
-                    did.push(format!("quit {app} (pid {app_pid}): it was started through the tattle proxy and has no network without it"));
+                    did.push(format!("quit {app} (pid {app_pid}): it was started through the wiretell proxy and has no network without it"));
                 } else {
                     did.push(format!("could not quit {app} (pid {app_pid}); quit it yourself, it points at a stopped proxy"));
                     failed = true;
@@ -167,13 +167,13 @@ pub fn undo(purge: bool) -> Result<i32> {
         let id = e["id"].as_str().unwrap_or("").to_string();
         if kind == "autoproxy" {
             let owner = e["owner_pid"].as_i64().unwrap_or(0) as i32;
-            if pid_alive(owner) && is_tattle(owner) {
+            if pid_alive(owner) && is_wiretell(owner) {
                 stop_pid(owner, Duration::from_secs(8));
             }
             if !changes().iter().any(|x| x["id"].as_str() == Some(id.as_str())) {
                 continue;
             }
-            match sysproxy::restore(&e) {
+            match sysproxy::restore(&e, sysproxy::pick_elevation(false).unwrap_or(sysproxy::Elevation::None)) {
                 Ok(msg) => {
                     did.push(msg);
                     let _ = remove_change(&id);
@@ -188,7 +188,7 @@ pub fn undo(purge: bool) -> Result<i32> {
     match trust::untrust_all() {
         Ok(lines) => did.extend(lines),
         Err(err) => {
-            did.push(format!("could not remove the tattle CA from the keychain: {err:#}"));
+            did.push(format!("could not remove the wiretell CA from the keychain: {err:#}"));
             failed = true;
         }
     }

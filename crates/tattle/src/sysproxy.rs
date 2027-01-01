@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const NETWORKSETUP: &str = "/usr/sbin/networksetup";
@@ -75,7 +75,7 @@ pub fn live_autoproxy_owner() -> Option<Value> {
         .find(|e| e["kind"].as_str() == Some("autoproxy") && undo::pid_alive(e["owner_pid"].as_i64().unwrap_or(0) as i32))
 }
 
-pub fn restore_stale() -> Vec<String> {
+pub fn restore_stale(elevation: Elevation) -> Vec<String> {
     let mut did = Vec::new();
     for e in undo::changes() {
         if e["kind"].as_str() != Some("autoproxy") {
@@ -84,64 +84,209 @@ pub fn restore_stale() -> Vec<String> {
         if undo::pid_alive(e["owner_pid"].as_i64().unwrap_or(0) as i32) {
             continue;
         }
-        if let Ok(msg) = restore(&e) {
-            did.push(msg);
-            let _ = undo::remove_change(e["id"].as_str().unwrap_or(""));
+        match restore(&e, elevation) {
+            Ok(msg) => {
+                did.push(msg);
+                let _ = undo::remove_change(e["id"].as_str().unwrap_or(""));
+            }
+            Err(err) => did.push(format!("{err:#}")),
         }
     }
     did
 }
 
-pub fn apply_pac(service: &str, url: &str, app: &str) -> Result<String> {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Elevation {
+    None,
+    Sudo,
+    Dialog,
+}
+
+pub fn needs_admin() -> bool {
+    if unsafe { libc::geteuid() } == 0 {
+        return false;
+    }
+    let out = Command::new("/usr/bin/security")
+        .args(["authorizationdb", "read", "system.services.systemconfiguration.network"])
+        .stderr(std::process::Stdio::null())
+        .output();
+    match out {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).contains("authenticate-admin"),
+        Err(_) => true,
+    }
+}
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+const GUARD: &str = r#"S="$1"; URL="$2"; PREV="$3"; PREVON="$4"; W="$5"; DONE="$6"
+N=/usr/sbin/networksetup
+restore() {
+  CUR=$($N -getautoproxyurl "$S" | sed -n 's/^URL: //p')
+  if [ "$CUR" = "$URL" ]; then
+    if [ -n "$PREV" ]; then $N -setautoproxyurl "$S" "$PREV"; [ "$PREVON" = 1 ] || $N -setautoproxystate "$S" off
+    else $N -setautoproxystate "$S" off; fi
+  fi
+}
+trap 'restore; exit 0' TERM INT HUP
+$N -setautoproxyurl "$S" "$URL" || exit 1
+while kill -0 "$W" 2>/dev/null && [ ! -e "$DONE" ]; do sleep 1; done
+restore"#;
+
+fn guard_command(service: &str, url: &str, prev: &AutoProxy, watch_pid: i32) -> String {
+    format!(
+        "/bin/sh -c {} wiretell-guard {} {} {} {} {} {}",
+        sh_quote(GUARD),
+        sh_quote(service),
+        sh_quote(url),
+        sh_quote(prev.url.as_deref().unwrap_or("")),
+        if prev.enabled { "1" } else { "0" },
+        watch_pid,
+        sh_quote(&guard_done_path(watch_pid).display().to_string())
+    )
+}
+
+pub fn guard_done_path(pid: i32) -> std::path::PathBuf {
+    crate::home::run_dir().join(format!("guard-done-{pid}"))
+}
+
+fn restore_command(service: &str, prev_url: Option<&str>, prev_enabled: bool) -> String {
+    let n = NETWORKSETUP;
+    match prev_url {
+        Some(u) if prev_enabled => format!("{n} -setautoproxyurl {} {}", sh_quote(service), sh_quote(u)),
+        Some(u) => format!("{n} -setautoproxyurl {s} {} && {n} -setautoproxystate {s} off", sh_quote(u), s = sh_quote(service)),
+        None => format!("{n} -setautoproxystate {} off", sh_quote(service)),
+    }
+}
+
+fn applescript_string(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn run_elevated(shell: &str, elevation: Elevation, background: bool) -> Result<()> {
+    match elevation {
+        Elevation::None => {
+            let st = Command::new("/bin/sh").arg("-c").arg(if background { format!("{shell} >/dev/null 2>&1 &") } else { shell.to_string() }).status()?;
+            if !st.success() {
+                bail!("{shell} failed");
+            }
+        }
+        Elevation::Sudo => {
+            let mut c = Command::new("/usr/bin/sudo");
+            if background {
+                c.arg("-b");
+            }
+            let st = c.args(["/bin/sh", "-c"]).arg(if background { format!("exec >/dev/null 2>&1; {shell}") } else { shell.to_string() }).status()?;
+            if !st.success() {
+                bail!("sudo was refused or failed");
+            }
+        }
+        Elevation::Dialog => {
+            let inner = if background { format!("{shell} >/dev/null 2>&1 &") } else { shell.to_string() };
+            let script = format!(
+                "do shell script {} with prompt {} with administrator privileges",
+                applescript_string(&inner),
+                applescript_string("wiretell changes the proxy setting for one app capture and puts it back when the app quits.")
+            );
+            let st = Command::new("/usr/bin/osascript").arg("-e").arg(script).status()?;
+            if !st.success() {
+                bail!("the administrator prompt was cancelled or failed");
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn pick_elevation(dialog_allowed: bool) -> Option<Elevation> {
+    use std::io::IsTerminal;
+    if !needs_admin() {
+        Some(Elevation::None)
+    } else if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+        Some(Elevation::Sudo)
+    } else if dialog_allowed {
+        Some(Elevation::Dialog)
+    } else {
+        None
+    }
+}
+
+pub fn apply_pac(service: &str, url: &str, app: &str, watch_pid: i32, elevation: Option<Elevation>) -> Result<String> {
     let prev = get_auto(service)?;
+    let guard = guard_command(service, url, &prev, watch_pid);
+    let Some(elevation) = elevation else {
+        bail!(
+            "changing the proxy setting on this Mac needs an administrator password, and there is no terminal to ask in. Run wiretell open in a terminal, or pass --admin-prompt for a macOS password dialog."
+        );
+    };
     let id = undo::add_change(json!({
         "kind": "autoproxy",
         "service": service,
         "prev_url": prev.url,
         "prev_enabled": prev.enabled,
         "url": url,
-        "owner_pid": std::process::id(),
+        "owner_pid": watch_pid,
         "app": app,
+        "elevated": elevation != Elevation::None,
     }))?;
-    if let Err(e) = run(NETWORKSETUP, &["-setautoproxyurl", service, url]) {
-        let _ = restore(&undo::changes().into_iter().find(|x| x["id"].as_str() == Some(id.as_str())).unwrap_or(json!({})));
+    if elevation == Elevation::Sudo {
+        eprintln!("wiretell: {app} follows the macOS proxy setting; changing it needs your administrator password (asked once, it is put back when {app} quits).");
+    }
+    if let Err(e) = run_elevated(&guard, elevation, true) {
         let _ = undo::remove_change(&id);
         return Err(e);
     }
-    let now = get_auto(service)?;
-    if now.url.as_deref() != Some(url) || !now.enabled {
-        bail!("networksetup did not apply the PAC URL on {service}");
+    let start = Instant::now();
+    loop {
+        let now = get_auto(service)?;
+        if now.url.as_deref() == Some(url) && now.enabled {
+            return Ok(id);
+        }
+        if start.elapsed() > Duration::from_secs(15) {
+            let _ = undo::remove_change(&id);
+            bail!("the proxy setting on {service} did not change");
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
-    Ok(id)
 }
 
-pub fn restore(e: &Value) -> Result<String> {
+pub fn wait_restored(e: &Value, max: Duration) -> bool {
+    let Some(service) = e["service"].as_str() else { return true };
+    let ours = e["url"].as_str().unwrap_or("");
+    let start = Instant::now();
+    loop {
+        match get_auto(service) {
+            Ok(cur) if cur.url.as_deref() != Some(ours) || !cur.enabled => return true,
+            Err(_) => return false,
+            _ => {}
+        }
+        if start.elapsed() > max {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+pub fn restore(e: &Value, elevation: Elevation) -> Result<String> {
     let service = e["service"].as_str().context("no service in state entry")?;
     let ours = e["url"].as_str().unwrap_or("");
     let prev_url = e["prev_url"].as_str().filter(|s| !s.is_empty());
     let prev_enabled = e["prev_enabled"].as_bool().unwrap_or(false);
     let cur = get_auto(service)?;
-    if cur.url.as_deref() != Some(ours) {
-        return Ok(format!("system proxy on {service}: already changed since tattle set it, left as is"));
+    if cur.url.as_deref() != Some(ours) || !cur.enabled {
+        return Ok(format!("system proxy on {service}: already back (automatic proxy {})", if cur.enabled { "on" } else { "off" }));
     }
-    match prev_url {
-        Some(u) => {
-            run(NETWORKSETUP, &["-setautoproxyurl", service, u])?;
-            if !prev_enabled {
-                run(NETWORKSETUP, &["-setautoproxystate", service, "off"])?;
-            }
-        }
-        None => {
-            run(NETWORKSETUP, &["-setautoproxystate", service, "off"])?;
-            let _ = run(NETWORKSETUP, &["-setautoproxyurl", service, " "]);
-            run(NETWORKSETUP, &["-setautoproxystate", service, "off"])?;
-        }
+    let cmd = restore_command(service, prev_url, prev_enabled);
+    let elevation = if needs_admin() { elevation } else { Elevation::None };
+    if elevation == Elevation::None && needs_admin() {
+        bail!("the system proxy on {service} still points at wiretell; restoring it needs an administrator password. Run: sudo /bin/sh -c {}", sh_quote(&cmd));
     }
+    run_elevated(&cmd, elevation, false)?;
     let after = get_auto(service)?;
     Ok(format!(
-        "restored the system proxy on {service}: automatic proxy {} {}",
-        if after.enabled { "on" } else { "off" },
-        after.url.unwrap_or_else(|| "(no URL)".into())
+        "restored the system proxy on {service}: automatic proxy {}{}",
+        if after.enabled { "on " } else { "off" },
+        if after.enabled { after.url.unwrap_or_default() } else { String::new() }
     ))
 }
 
@@ -212,13 +357,20 @@ pub async fn serve_pac(listener: tokio::net::TcpListener, body: String) {
     }
 }
 
+#[cfg(target_os = "macos")]
 const SOCKET_FDINFO_SIZE: usize = 792;
+#[cfg(target_os = "macos")]
 const OFF_FAMILY: usize = 184;
+#[cfg(target_os = "macos")]
 const OFF_KIND: usize = 256;
+#[cfg(target_os = "macos")]
 const OFF_FPORT: usize = 264;
+#[cfg(target_os = "macos")]
 const OFF_LPORT: usize = 268;
+#[cfg(target_os = "macos")]
 const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
 
+#[cfg(target_os = "macos")]
 fn all_pids() -> Vec<i32> {
     let mut buf = vec![0i32; 16384];
     let n = unsafe { libc::proc_listallpids(buf.as_mut_ptr() as *mut libc::c_void, (buf.len() * 4) as libc::c_int) };
@@ -230,6 +382,7 @@ fn all_pids() -> Vec<i32> {
     buf
 }
 
+#[cfg(target_os = "macos")]
 pub fn pid_path(pid: i32) -> Option<String> {
     let mut buf = vec![0u8; 4096];
     let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr() as *mut libc::c_void, buf.len() as u32) };
@@ -240,10 +393,12 @@ pub fn pid_path(pid: i32) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).to_string())
 }
 
+#[cfg(target_os = "macos")]
 type RespFn = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
 
+#[cfg(target_os = "macos")]
 fn responsible(pid: i32) -> i32 {
-    static F: OnceLock<Option<RespFn>> = OnceLock::new();
+    static F: std::sync::OnceLock<Option<RespFn>> = std::sync::OnceLock::new();
     let f = F.get_or_init(|| {
         let p = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"responsibility_get_pid_responsible_for_pid".as_ptr()) };
         if p.is_null() { None } else { Some(unsafe { std::mem::transmute::<*mut libc::c_void, RespFn>(p) }) }
@@ -254,10 +409,12 @@ fn responsible(pid: i32) -> i32 {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn read_i32(buf: &[u8], off: usize) -> i32 {
     i32::from_ne_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
 }
 
+#[cfg(target_os = "macos")]
 fn has_socket(pid: i32, lport: u16, fport: u16) -> bool {
     let need = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     if need <= 0 {
@@ -300,6 +457,26 @@ fn has_socket(pid: i32, lport: u16, fport: u16) -> bool {
             return true;
         }
     }
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+fn all_pids() -> Vec<i32> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn pid_path(_pid: i32) -> Option<String> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+fn responsible(pid: i32) -> i32 {
+    pid
+}
+
+#[cfg(not(target_os = "macos"))]
+fn has_socket(_pid: i32, _lport: u16, _fport: u16) -> bool {
     false
 }
 

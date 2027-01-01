@@ -1,4 +1,4 @@
-# tattle — design
+# wiretell — design
 
 Status: living document. Owner of this file: the build lead. Helpers read it, and propose changes in their report instead of editing the contract sections (schema, crate interfaces).
 
@@ -8,33 +8,35 @@ Status: living document. Owner of this file: the build lead. Helpers read it, an
 repo/
   Cargo.toml                  workspace
   rust-toolchain.toml         1.100.0
-  crates/tattle-detect/       pure detectors: secrets, project files, diffs, machine identifiers
-  crates/tattle/              the CLI and core: CA, MITM proxy, store, decoders, run/open/undo, report
-  mac/                        SwiftPM package: menu-bar app "Tattle" (reads the SQLite store)
+  crates/tattle-detect/       (package wiretell-detect) pure detectors: secrets, project files, diffs, machine identifiers
+  crates/tattle/              (package wiretell, binary wiretell) the CLI and core: CA, MITM proxy, store, decoders, run/open/undo, report
+  mac/                        SwiftPM package: menu-bar app "Wiretell" (bundle id dev.wiretell.app) (reads the SQLite store)
   packaging/                  Homebrew formula + cask, release scripts
 ```
 
-SQLite is the bus. Every proxy process writes flows into one SQLite file (WAL, busy timeout 5 s). The menu-bar app only reads it (and starts `tattle open <App>` / `tattle proxy` as child processes when the user clicks). No daemon, no IPC protocol, no network listener other than the proxy on 127.0.0.1.
+SQLite is the bus. Every proxy process writes flows into one SQLite file (WAL, busy timeout 5 s). The menu-bar app only reads it (and starts `wiretell open <App>` / `wiretell proxy` as child processes when the user clicks). No daemon, no IPC protocol, no network listener other than the proxy on 127.0.0.1.
+
+The product was called tattle until 01.01 evening; renamed because of the Mac App Store app "Tattles" and several tattle repos with the same pitch. Folder names in this repo (crates/tattle, crates/tattle-detect) move at the end of the first build.
 
 Each capture has its own proxy listener, so attribution is by listener, not by guessing the process:
-- `tattle run <cmd…>`: an in-process proxy on 127.0.0.1:<ephemeral>, the child gets proxy + CA env vars. Session ends when the child exits.
-- `tattle open <App>`: a detached `tattle proxy --app <id>` on its own port; the app is started with Chromium switches or (native apps) a temporary system proxy. The proxy exits when the app exits.
-- `tattle proxy`: a foreground proxy on a fixed port for manual use.
+- `wiretell run <cmd…>`: an in-process proxy on 127.0.0.1:<ephemeral>, the child gets proxy + CA env vars. Session ends when the child exits.
+- `wiretell open <App>`: a detached `wiretell proxy --app <id>` on its own port; the app is started with Chromium switches or (native apps) a temporary system proxy. The proxy exits when the app exits.
+- `wiretell proxy`: a foreground proxy on a fixed port for manual use.
 
 ## Data home
 
-`$TATTLE_HOME`, default `~/.tattle` on macOS and Linux.
+`$WIRETELL_HOME`, default `~/.wiretell` on macOS and Linux (`TATTLE_HOME` is still read as a fallback during development).
 
 ```
-~/.tattle/ca/tattle-ca.pem      CA certificate (public)
-~/.tattle/ca/tattle-ca.key      CA private key, mode 0600, never leaves the machine
-~/.tattle/ca/bundle.pem         system roots + tattle CA (for SSL_CERT_FILE-style variables)
-~/.tattle/flows.db              SQLite store
-~/.tattle/state.json            what tattle changed on the system (system proxy, keychain trust), for `tattle undo`
-~/.tattle/run/                  pid files of detached proxies
+~/.wiretell/ca/wiretell-ca.pem      CA certificate (public)
+~/.wiretell/ca/wiretell-ca.key      CA private key, mode 0600, never leaves the machine
+~/.wiretell/ca/bundle.pem         system roots + wiretell CA (for SSL_CERT_FILE-style variables)
+~/.wiretell/flows.db              SQLite store
+~/.wiretell/state.json            what wiretell changed on the system (system proxy, keychain trust), for `wiretell undo`
+~/.wiretell/run/                  pid files of detached proxies
 ```
 
-Agents testing on this Mac use `TATTLE_HOME=~/rattle-work/tattle-captures/home` (real traffic never goes into the repo).
+Agents testing on this Mac use `WIRETELL_HOME=~/rattle-work/tattle-captures/home` (real traffic never goes into the repo).
 
 ## SQLite schema v1 (contract: the Swift app depends on it)
 
@@ -97,9 +99,9 @@ CREATE TABLE findings (
 
 Indexes on flows(session_id), flows(ts), findings(flow_id), findings(session_id).
 
-A flow row is inserted once, after the response has finished (or failed). Detectors and decoders run in the writer thread before the insert, so a reader never sees a flow without its findings. `kind = tls_fail` rows have method `CONNECT` and mean the client refused tattle's certificate (pinning or missing trust): tattle saw the host, not the content.
+A flow row is inserted when the response headers arrive (or the request fails); res_body, res_wire_bytes and duration_ms are updated when the response ends. Detectors and decoders run in the writer thread before the insert, so a reader never sees a flow without its findings. `kind = tls_fail` rows have method `CONNECT` and mean the client refused wiretell's certificate (pinning or missing trust): wiretell saw the host, not the content.
 
-## Crate interface: tattle-detect (contract)
+## Crate interface: wiretell-detect (contract)
 
 ```rust
 pub enum Kind { Secret, File, Diff, Identifier }
@@ -136,14 +138,14 @@ pub fn scan_all(text: &str, project: Option<&FileIndex>, facts: &MachineFacts) -
 ## CLI
 
 ```
-tattle run [--app ID] [--project DIR] <cmd…>   run a CLI agent through tattle, print a summary when it exits
-tattle open <App> [--project DIR]               launch a GUI app through tattle
-tattle proxy [--port N] [--app ID]              foreground proxy
-tattle log [--session N|--last] [-n N]          list flows
-tattle show <flow-id> [--raw]                   print one flow with highlights
-tattle report [--session N|--last] [--html]     Markdown (default) or HTML report
-tattle ca [--path|--trust|--untrust]            the local CA
-tattle undo [--purge]                           remove proxy settings, trust, CA files (and with --purge the captured data)
+wiretell run [--app ID] [--project DIR] <cmd…>   run a CLI agent through wiretell, print a summary when it exits
+wiretell open <App> [--project DIR]               launch a GUI app through wiretell
+wiretell proxy [--port N] [--app ID]              foreground proxy
+wiretell log [--session N|--last] [-n N]          list flows
+wiretell show <flow-id> [--raw]                   print one flow with highlights
+wiretell report [--session N|--last] [--html]     Markdown (default) or HTML report
+wiretell ca [--path|--trust|--untrust]            the local CA
+wiretell undo [--purge]                           remove proxy settings, trust, CA files (and with --purge the captured data)
 ```
 
 ## Decisions and measurements

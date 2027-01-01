@@ -63,6 +63,11 @@ pub fn render_string(s: &str, path: &str, out: &mut String, depth: usize) {
         render_value(&inner, &format!("{path}⟨base64⟩"), out, depth + 1);
         return;
     }
+    if let Some(payload) = jwt_payload(s) {
+        line(out, path, s);
+        render_value(&payload, &format!("{path}⟨jwt payload⟩"), out, depth + 1);
+        return;
+    }
     if s.contains('\n') || s.len() > 160 {
         if !path.is_empty() {
             out.push_str(path);
@@ -96,6 +101,66 @@ pub fn base64_json(s: &str) -> Option<Value> {
     }
     let v: Value = serde_json::from_slice(&dec).ok()?;
     if v.is_object() || v.is_array() { Some(v) } else { None }
+}
+
+pub fn jwt_payload(s: &str) -> Option<Value> {
+    let t = s.trim();
+    if !t.starts_with("eyJ") || t.len() > 256 * 1024 {
+        return None;
+    }
+    let parts: Vec<&str> = t.split('.').collect();
+    if parts.len() != 3 || !parts[1].starts_with("eyJ") {
+        return None;
+    }
+    let ok = |x: &str| x.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || c == b'=');
+    if !parts.iter().all(|p| ok(p)) {
+        return None;
+    }
+    let dec = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(parts[1].trim_end_matches('=')).ok()?;
+    let v: Value = serde_json::from_slice(&dec).ok()?;
+    if v.is_object() { Some(v) } else { None }
+}
+
+const CREDENTIAL_KEYS: &[&str] = &[
+    "key", "api_key", "apikey", "api-key", "dd-api-key", "sentry_key", "access_token", "token", "id_token", "refresh_token",
+    "sig", "signature", "client_secret", "password", "secret", "verify", "code", "auth", "x-goog-api-key", "statsig-api-key",
+];
+
+pub fn is_credential_key(k: &str) -> bool {
+    let l = k.to_ascii_lowercase();
+    CREDENTIAL_KEYS.contains(&l.as_str())
+}
+
+pub fn query_pairs(q: &str) -> Vec<(String, String)> {
+    q.split('&')
+        .filter(|kv| !kv.is_empty())
+        .map(|kv| {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+            (url_decode(k), url_decode(v))
+        })
+        .collect()
+}
+
+pub fn render_query(q: &str, prefix: &str, out: &mut String, depth: usize) {
+    for (k, v) in query_pairs(q) {
+        let p = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+        if is_credential_key(&k) && !v.is_empty() {
+            line(out, &p, &crate::capture::mask_token(&v));
+            continue;
+        }
+        if depth < 3 && (v.starts_with('/') || v.starts_with("http")) {
+            if let Some((base, inner)) = v.split_once('?') {
+                line(out, &p, base);
+                render_query(inner, &p, out, depth + 1);
+                continue;
+            }
+        }
+        render_string(&v, &p, out, depth + 1);
+    }
+}
+
+pub fn labeled_line(out: &mut String, path: &str, val: &str) {
+    line(out, path, val);
 }
 
 pub fn form(s: &str) -> String {
@@ -152,6 +217,19 @@ pub fn ndjson(s: &str) -> Option<String> {
         render_value(&v, &format!("[{i}]"), &mut out, 0);
     }
     Some(out)
+}
+
+pub fn ndjson_values(s: &str) -> Option<Vec<Value>> {
+    let mut out = Vec::new();
+    for l in s.lines() {
+        let l = l.trim();
+        if l.is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(l).ok()?;
+        out.push(v);
+    }
+    if out.is_empty() { None } else { Some(out) }
 }
 
 pub fn multipart(body: &[u8], ct: &str) -> Option<String> {
