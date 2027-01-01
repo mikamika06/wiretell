@@ -43,7 +43,7 @@ OWNER: 3-4 sentences in your own words, true facts only (what you use every day,
     wiretell open ChatGPT         # desktop apps: ChatGPT, Claude, Gemini
     wiretell undo                 # removes everything wiretell changed
 
-When the agent exits you get one screen: requests you asked for (grey), requests you didn't (red) and who received them (Sift behind `s-cdn.anthropic.com`, Statsig and Datadog behind `chatgpt.com`), which files from your folder went out, lines that look like keys (masked), your identifiers, and with `--off`, whether anything was still sent after you turned analytics off. `wiretell log`, `wiretell show <id>` and `wiretell report` show every request decoded, with the JSON, protobuf, gzip and zstd unpacked.
+When the agent exits you get one screen: requests you asked for (grey), requests you didn't (red) and who received them (Sift behind `s-cdn.anthropic.com`, Statsig and Datadog behind `chatgpt.com`), which files from your folder went out, lines that look like keys (masked), your identifiers, and with `--off`, whether anything was still sent after you turned analytics off. Measured on 1 January 2027: with `--off`, Claude Code, codex and gemini CLI sent no telemetry (gemini 0.42.0: 2 usage posts without it, 0 with it). `wiretell log`, `wiretell show <id>` and `wiretell report` show every request decoded, with the JSON, protobuf, gzip and zstd unpacked.
 
 ## The root certificate
 
