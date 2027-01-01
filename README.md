@@ -2,6 +2,8 @@
 
 See what the AI apps on your computer send: which server, how much, and what is in each request.
 
+<img src="docs/panel.png" width="380" alt="wiretell menu-bar panel: Claude Code telemetry, Claude.app Sift beacon with the account id, remote device bridge">
+
 ## Did your AI apps send anything you didn't ask for?
 
     wiretell scan
@@ -54,6 +56,10 @@ So I went through my own Mac. Claude's cache still had Sift beacons with my acco
     wiretell undo                 # removes everything wiretell changed
 
 When the agent exits you get one screen: requests you asked for (grey), requests you didn't (red) and who received them (Sift behind `s-cdn.anthropic.com`, Statsig and Datadog behind `chatgpt.com`), which files from your folder went out, lines that look like keys (masked), your identifiers, and with `--off`, whether anything was still sent after you turned analytics off. Measured on 1 January 2027: with `--off`, Claude Code, codex and gemini CLI sent no telemetry (gemini 0.42.0: 2 usage posts without it, 0 with it). `wiretell log`, `wiretell show <id>` and `wiretell report` show every request decoded, with the JSON, protobuf, gzip and zstd unpacked.
+
+![wiretell window: a Sift beacon from Claude.app decoded into its 78 fields, with the account id marked](docs/window.png)
+
+The menu-bar app shows the same thing: every request per app and session, what each one carried, and the raw request and response.
 
 ## The root certificate
 
