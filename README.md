@@ -18,6 +18,8 @@ Did your AI apps send anything you didn't ask for? Yes: 5 of 9 apps sent things 
 Claude.app 20.12914.0
   ● Sift fraud beacon with your account id · 4 · 1 Jan 2027
     4 of 4 carried your account UUID; each also carries ~75 device fingerprint fields · to Sift Science (s-cdn.anthropic.com)
+  ● Remote device bridge offered this Mac's file tools to claude.ai · 47 · 27 Jul 2026 – 1 Jan 2027
+    connected 47 times; 79 tools incl. device_list_dir, device_stage_files, device_commit_files · to Anthropic (claude.ai)
 ChatGPT.app (Codex) 26.1218.102019
   ● Code-diff upload switch was on in the app's cached flags (Statsig gate 586515394) · 2 Sep 2026
     … · live value recorded by wiretell on 1 Jan 2027: off
