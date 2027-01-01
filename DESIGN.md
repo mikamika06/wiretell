@@ -87,7 +87,7 @@ CREATE TABLE findings (
   id INTEGER PRIMARY KEY,
   flow_id INTEGER NOT NULL,
   session_id INTEGER NOT NULL,
-  kind TEXT NOT NULL,          -- secret | file | diff | identifier
+  kind TEXT NOT NULL,          -- secret | file | diff | identifier | signin | capability  (signin = the app's own vendor token sent to that vendor outside model/files/mcp flows, severity 0; capability = what the app lets a remote side do on this Mac, e.g. device tools offered or called)
   severity INTEGER NOT NULL,
   rule TEXT NOT NULL,          -- "openai-api-key", "project-file", "git-diff", "hardware-uuid"
   label TEXT NOT NULL,         -- "OpenAI API key", "src/config.ts", "Mac serial number"
@@ -158,16 +158,32 @@ pub fn scan_all(text: &str, project: Option<&FileIndex>, facts: &MachineFacts) -
 
 ```
 wiretell scan [--days N|--all] [--json]          look back: what already left this Mac, from local files only
-wiretell run [--app ID] [--project DIR] <cmd…>   run a CLI agent through wiretell, print a summary when it exits
+wiretell run [--app ID] [--project DIR] [--off] <cmd…>   run a CLI agent through wiretell, print a summary when it exits; --off applies every documented analytics switch
 wiretell open <App> [--project DIR]               launch a GUI app through wiretell
 wiretell proxy [--port N] [--app ID]              foreground proxy
 wiretell log [--session N|--last] [-n N]          list flows
 wiretell show <flow-id> [--raw]                   print one flow with highlights
 wiretell report [--session N|--last] [--html]     Markdown (default) or HTML report
-wiretell ca [--path|--trust|--untrust]            the local CA
+wiretell ca [--path|--system]                     the local CAs (run CA; --system: the name-constrained CA for desktop apps)
+wiretell trust | untrust                          add / remove the name-constrained CA in the login keychain
 wiretell undo [--purge]                           remove proxy settings, trust, CA files (and with --purge the captured data)
 ```
 
 ## Decisions and measurements
 
-(appended as they are made)
+**Grey and red (01.01, from the launch research, PITCH.md 1.5).** Every flow has a tone, from its kind, in one place (`views::tone`), and the Swift app copies it:
+- grey, asked for: `model`, `mcp`, `files`, `auth`. This is how the tools work; showing it red makes the tool look clueless ("of course your code is uploaded").
+- plain, expected: `config`, `update`, `app`, `passthrough`. The app loading its settings, flags and lists, and update checks.
+- red, not asked for: `telemetry`, `other`, `tls_fail`.
+- findings: `secret` is red in any flow; `file`, `diff`, `identifier` take the tone of their flow; `signin` (the app's own token to its own vendor) is grey and not counted as a secret; `capability` (tools on this Mac offered to or called by the cloud) is red.
+The summary and the app answer one question first: "Sent anything you didn't ask for?" Yes if any red flow, any secret or any refused certificate; "Can't tell" when only pass-through hosts were seen.
+
+**Bytes sent** = request body + URL query string. The Sift beacon is a GET with 78 fields in the query; counting bodies only showed it as 0 B.
+
+**Receivers.** `flows.vendor` is the company that receives the data, not the host's owner. Host lines print "received by Sift" when the receiver is not the host's own company (Sift behind s-cdn.anthropic.com, Statsig behind chatgpt.com, Datadog behind chat.openai.com, Sentry behind claude.ai/api/landfill).
+
+**Off switches (`run --off`).** The owner's second wish is proof that the off switch works. `run` records in `sessions.optout` (JSON list) every analytics switch in effect (env, `~/.claude/settings.json` env block, `~/.codex/config.toml [analytics]`, `-c analytics.enabled=false`, `~/.gemini/settings.json privacy.usageStatisticsEnabled`, `DO_NOT_TRACK`); `--off` sets the documented ones for the agent. The summary then says "off switch held" or lists the telemetry still sent. Measured 01.01: claude held (0 telemetry with DISABLE_TELEMETRY + CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC), codex held (0 analytics with -c analytics.enabled=false).
+
+**Two CAs (01.01).** The run CA (`wiretell-ca.pem`) is only handed to child processes through env vars and is never trusted system-wide. Desktop apps need keychain trust, so `wiretell trust` adds a second CA (`wiretell-system-ca.pem`) with an X.509 name constraint that permits only the AI vendors' and their analytics providers' domains (`ca::SCOPE_DOMAINS`); verified with openssl and the macOS verifier that a leaf it signs for bank.example.com is rejected. GUI captures use this CA and pass other hosts through unread (`passthrough` rows). Reason: the launch readers' first fear is a root CA in the middle of TLS (Superfish).
+
+**`open` has no default project.** The current folder of the terminal is rarely the app's project (it was ~/.claude/projects/… once); pass `--project` to match files.
