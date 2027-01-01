@@ -26,8 +26,8 @@ pack_cli "$UNI" "$DIST/wiretell-$VERSION-macos-universal.tar.gz"
 
 APP_ZIP="$DIST/Wiretell-$VERSION-macos.zip"
 rm -f "$APP_ZIP"
-APP_STATUS="skipped (mac/build-app.sh not present or does not take WIRETELL_CLI_BIN yet)"
-if [ -f "$REPO/mac/build-app.sh" ] && grep -q WIRETELL_CLI_BIN "$REPO/mac/build-app.sh"; then
+APP_STATUS="skipped (WIRETELL_SKIP_APP set, or mac/build-app.sh missing)"
+if [ -z "${WIRETELL_SKIP_APP:-}" ] && [ -f "$REPO/mac/build-app.sh" ] && grep -q WIRETELL_CLI_BIN "$REPO/mac/build-app.sh"; then
   MARK="$(mktemp)"
   if grep -q 'mac-build.lock' "$REPO/mac/build-app.sh"; then
     WRAP=()

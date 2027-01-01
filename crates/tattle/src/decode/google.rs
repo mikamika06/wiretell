@@ -16,6 +16,32 @@ pub fn label(host: &str, path: &str) -> Option<Label> {
     if h == "play.googleapis.com" && p.starts_with("/log") {
         return lab("telemetry", "Clearcut usage statistics");
     }
+    if p.contains("/$rpc/") {
+        let method = p.rsplit('/').next().unwrap_or("");
+        if p.contains("robinservice/") {
+            return match method {
+                "processquery" | "processfile" | "processsession" => lab("model", "Gemini prompt"),
+                "reportclientpresence" => lab("telemetry", "Gemini presence report"),
+                "createsharedconversation" | "exportmessage" => lab("files", "Gemini share or export"),
+                _ => lab("other", "Gemini app RPC"),
+            };
+        }
+        if p.contains("notifyservice/") {
+            if method == "executeremotetools" {
+                return lab("other", "Gemini remote tools on this Mac");
+            }
+            return lab("other", "Gemini device registration");
+        }
+    }
+    if h.starts_with("speechs3proto2-pa.") {
+        return lab("model", "Gemini voice");
+    }
+    if h.starts_with("feedback-pa.") {
+        return lab("other", "feedback report");
+    }
+    if h.starts_with("iamcredentials.") || h.starts_with("accountlinking-pa.") {
+        return lab("auth", "Google credentials");
+    }
     if h.starts_with("cloudcode-pa.") {
         if p.contains("generatecontent") || p.contains("counttokens") {
             return None;

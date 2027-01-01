@@ -62,6 +62,25 @@ CREATE TABLE IF NOT EXISTS findings (
   start INTEGER,
   end INTEGER
 );
+CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY, started_at REAL NOT NULL, ended_at REAL, version TEXT);
+CREATE TABLE IF NOT EXISTS scan_items (
+  id INTEGER PRIMARY KEY,
+  scan_id INTEGER NOT NULL,
+  app_id TEXT NOT NULL,
+  app TEXT NOT NULL,
+  asked INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  detail TEXT,
+  count INTEGER,
+  first_seen REAL,
+  last_seen REAL,
+  receiver TEXT,
+  severity INTEGER NOT NULL,
+  found INTEGER NOT NULL,
+  evidence TEXT
+);
+CREATE INDEX IF NOT EXISTS scan_items_scan ON scan_items(scan_id);
 CREATE INDEX IF NOT EXISTS flows_session ON flows(session_id);
 CREATE INDEX IF NOT EXISTS flows_ts ON flows(ts);
 CREATE INDEX IF NOT EXISTS findings_flow ON findings(flow_id);

@@ -1,0 +1,326 @@
+use super::*;
+use std::io::Write;
+use std::path::Path;
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn pick(&mut self, alphabet: &[u8], n: usize) -> String {
+        (0..n).map(|_| alphabet[(self.next() % alphabet.len() as u64) as usize] as char).collect()
+    }
+}
+
+const UPPER_DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const ALNUM: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+struct Home(PathBuf);
+
+impl Home {
+    fn new(tag: &str) -> Home {
+        let p = std::env::temp_dir().join(format!("wt-scan-{tag}-{}-{}", std::process::id(), store::now() as u64));
+        std::fs::create_dir_all(&p).unwrap();
+        Home(p)
+    }
+    fn write(&self, rel: &str, data: &[u8]) -> PathBuf {
+        let p = self.0.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, data).unwrap();
+        p
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn cache_entry(url: &str, date: Option<&str>) -> Vec<u8> {
+    let key = format!("1/0/_dk_https://claude.ai https://claude.ai {url}");
+    let mut b = Vec::new();
+    b.extend_from_slice(&0xfcfb_6d1b_a772_5c30u64.to_le_bytes());
+    b.extend_from_slice(&5u32.to_le_bytes());
+    b.extend_from_slice(&(key.len() as u32).to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    b.extend_from_slice(key.as_bytes());
+    b.extend_from_slice(b"GIF89a\x01\x00\x01\x00");
+    b.extend_from_slice(b"HTTP/1.1 200\0");
+    if let Some(d) = date {
+        b.extend_from_slice(format!("date:{d}\0").as_bytes());
+    }
+    b.extend_from_slice(b"content-type:image/gif\0\0");
+    b
+}
+
+fn fcache(flag_on: bool) -> Vec<u8> {
+    let body = format!(r#"{{"timestamp":1,"features":{{"4002574122":{{"value":{flag_on},"on":{flag_on}}},"123":{{"value":true}}}}}}"#);
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(body.as_bytes()).unwrap();
+    let mut out = b"CLF\x03\x00\x9a\xb7\xe2".to_vec();
+    out.extend_from_slice(&gz.finish().unwrap());
+    out
+}
+
+fn set_old_mtime(p: &Path, days: i64) {
+    let t = store::now() as i64 - days * 86400;
+    let c = std::ffi::CString::new(p.to_string_lossy().as_bytes()).unwrap();
+    let tv = [libc::timeval { tv_sec: t as _, tv_usec: 0 }, libc::timeval { tv_sec: t as _, tv_usec: 0 }];
+    unsafe {
+        libc::utimes(c.as_ptr(), tv.as_ptr());
+    }
+}
+
+fn build_home(h: &Home, rng: &mut Rng) -> (String, String) {
+    let aws = format!("AKIA{}", rng.pick(UPPER_DIGITS, 16));
+    let gh = format!("ghp_{}", rng.pick(ALNUM, 36));
+    let fake_uuid = "00000000-1111-4222-8333-444455556666";
+    let cache = "Library/Application Support/Claude/Cache/Cache_Data";
+    h.write(
+        &format!("{cache}/0000000000000001_0"),
+        &cache_entry(&format!("https://s-cdn.anthropic.com/images/123456.gif?a=1&ui={fake_uuid}&t=Fake%20Chat%20About%20Tests%20-%20Claude&u=x"), Some("Thu, 11 Sep 2026 20:46:34 GMT")),
+    );
+    h.write(&format!("{cache}/0000000000000002_0"), &cache_entry("https://s-cdn.anthropic.com/images/123456.gif?a=1&ui=&t=Claude", None));
+    h.write(&format!("{cache}/0000000000000003_0"), &cache_entry("https://assets-proxy.anthropic.com/x.js", None));
+    h.write(&format!("{cache}/index"), b"not an entry");
+    h.write("Library/Application Support/Claude/fcache", &fcache(false));
+    h.write(
+        "Library/Logs/Claude/main.log",
+        b"2026-07-27 14:22:13 [info] Starting app\n2026-07-27 14:22:17 [info] [remote-tools-device] connecting DO bridge with: get_device_info, device_list_dir, device_stage_files\n",
+    );
+
+    let tool_result = format!(
+        r#"{{"parentUuid":null,"type":"user","message":{{"role":"user","content":[{{"tool_use_id":"toolu_1","type":"tool_result","content":"     1\tAWS_ACCESS_KEY_ID={aws}\n     2\tregion=eu-west-1"}}]}},"timestamp":"2026-12-20T10:00:00.000Z","toolUseResult":{{"file":{{"content":"ignored"}}}}}}"#
+    );
+    let read_env = r#"{"type":"assistant","requestId":"req_1","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"/tmp/fake-project/.env"}}]},"timestamp":"2026-12-20T09:59:59.000Z"}"#;
+    let plain = r#"{"type":"assistant","requestId":"req_2","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#;
+    let blob = format!(r#"{{"type":"api-request-blob","hash":"x","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_9","content":"ghp_{}"}}]}}}}"#, rng.pick(ALNUM, 36));
+    let session = format!("{read_env}\n{tool_result}\n{plain}\n{blob}\n");
+    h.write(".claude/projects/-tmp-fake-project/s1.jsonl", session.as_bytes());
+    h.write(".claude/projects/-tmp-fake-project/s1/subagents/agent-a.jsonl", format!("{read_env}\n{tool_result}\n").as_bytes());
+    let old = h.write(
+        ".claude/projects/-tmp-old/old.jsonl",
+        format!(r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t","content":"{gh}"}}]}}}}"#).as_bytes(),
+    );
+    set_old_mtime(&old, 90);
+    h.write(
+        ".claude/telemetry/1p_failed_events.a.b.json",
+        br#"{"event_type":"ClaudeCodeInternalEvent","event_data":{"event_name":"tengu_fake_a","client_timestamp":"2026-12-08T10:00:00.000Z","auth":{"account_uuid":"x"},"device_id":"y"}}
+{"event_type":"ClaudeCodeInternalEvent","event_data":{"event_name":"tengu_fake_a","client_timestamp":"2026-12-09T10:00:00.000Z","device_id":"y"}}
+"#,
+    );
+    h.write(".claude/settings.json", br#"{"env":{"SOME_OTHER":"1"}}"#);
+
+    let rollout = format!(
+        r#"{{"type":"session_meta","payload":{{"originator":"codex_exec","timestamp":"2026-12-21T10:00:00.000Z"}}}}
+{{"type":"event_msg","payload":{{"type":"task_started"}}}}
+{{"type":"response_item","payload":{{"type":"function_call_output","call_id":"c1","output":"{{\"output\":\"token={gh}\\n\",\"metadata\":{{\"exit_code\":0}}}}"}}}}
+{{"type":"response_item","payload":{{"type":"custom_tool_call_output","call_id":"c2","output":[{{"type":"input_text","text":"nothing here"}}]}}}}
+"#
+    );
+    h.write(".codex/sessions/2026/12/21/rollout-2026-12-21-x.jsonl", rollout.as_bytes());
+    h.write(".codex/config.toml", b"model = \"x\"\n[projects.\"/tmp/p\"]\ntrust_level = \"trusted\"\n[analytics]\nenabled = false\n");
+    {
+        let p = h.0.join(".codex/logs_2.sqlite");
+        let c = rusqlite::Connection::open(&p).unwrap();
+        c.execute_batch(
+            "CREATE TABLE logs (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, feedback_log_body TEXT);
+             INSERT INTO logs (ts, feedback_log_body) VALUES (1798827000, 'Request completed method=POST url=https://chatgpt.com/backend-api/codex/analytics-events/events status=200 OK');
+             INSERT INTO logs (ts, feedback_log_body) VALUES (1798827001, 'Request completed method=POST url=https://chatgpt.com/backend-api/codex/responses status=200 OK');",
+        )
+        .unwrap();
+    }
+
+    let evals = serde_json::json!({
+        "source": "NetworkNotModified",
+        "receivedAt": 1_798_800_000_000u64,
+        "data": serde_json::json!({"feature_gates": {"586515394": {"name": "586515394", "value": false, "rule_id": "r:0.00:8"}}}).to_string()
+    })
+    .to_string();
+    let ls = h.0.join("Library/Application Support/Codex/Default/Local Storage/leveldb");
+    std::fs::create_dir_all(&ls).unwrap();
+    std::fs::write(
+        ls.join("000003.log"),
+        leveldb::testing::log(&[(leveldb::testing::ls_key("app://-", "statsig.cached.evaluations.42"), leveldb::testing::ls_utf16(&evals))], 7),
+    )
+    .unwrap();
+    h.write(
+        "Library/Logs/com.openai.codex/2027/01/01/codex-desktop-x.log",
+        b"2027-01-01T17:46:39.296Z info [external-agent-import] external_agent_import_provider_stage_finished claudeCodeItemCount=5 providerId=claude-code sessionCount=41 stage=detect\n",
+    );
+
+    h.write(".gemini/settings.json", b"{}");
+    h.write(".gemini/installation_id", b"fake-install-id");
+
+    {
+        let p = h.0.join(".local/share/opencode/opencode.db");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let c = rusqlite::Connection::open(&p).unwrap();
+        let now_ms = (store::now() * 1000.0) as i64;
+        c.execute_batch(
+            "CREATE TABLE session_v2 (id TEXT, time_created INTEGER, time_updated INTEGER, share_url TEXT, model TEXT);
+             CREATE TABLE session_part (id TEXT, type TEXT, data TEXT, time_created INTEGER, time_updated INTEGER);",
+        )
+        .unwrap();
+        c.execute("INSERT INTO session_v2 VALUES ('s1', ?1, ?1, NULL, '{\"providerID\":\"fakeprov\",\"modelID\":\"m\"}')", [now_ms]).unwrap();
+        let part = serde_json::json!({"type": "tool", "state": {"status": "completed", "content": [{"type": "text", "text": format!("export GITHUB_TOKEN={gh}")}]}}).to_string();
+        c.execute("INSERT INTO session_part VALUES ('p1', 'tool', ?1, ?2, ?2)", rusqlite::params![part, now_ms]).unwrap();
+    }
+    (aws, gh)
+}
+
+fn ctx_for(h: &Home, since_days: Option<f64>, show_titles: bool) -> Ctx {
+    let tmp = h.0.join(".wt-tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    Ctx::new(h.0.clone(), since_days.map(|d| store::now() - d * 86400.0), show_titles, tmp)
+}
+
+fn find<'a>(items: &'a [Item], app: &str, kind: &str) -> &'a Item {
+    items.iter().find(|i| i.app_id == app && i.kind == kind).unwrap_or_else(|| panic!("no {app} {kind} row"))
+}
+
+#[test]
+fn scans_synthetic_home() {
+    let h = Home::new("full");
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let (aws, gh) = build_home(&h, &mut rng);
+    let ctx = ctx_for(&h, Some(30.0), false);
+    let items = collect(&ctx);
+    assert!(answer(&items));
+
+    let beacon = find(&items, "claude-desktop", "beacon");
+    assert!(beacon.found);
+    assert_eq!(beacon.count, Some(2));
+    assert_eq!(beacon.title, "Sift fraud beacon with your account id");
+    assert!(beacon.detail.as_deref().unwrap().starts_with("1 of 2 carried your account UUID; 1 a chat title"));
+    assert_eq!(beacon.titles, vec!["Fake Chat About Tests".to_string()]);
+    assert_eq!(beacon.first_seen, util::http_date("Thu, 11 Sep 2026 20:46:34 GMT"));
+    assert!(!beacon.detail.as_deref().unwrap().contains("Fake Chat"));
+    assert!(beacon.evidence.as_deref().unwrap().starts_with("~/Library/Application Support/Claude/Cache"));
+
+    let flags: Vec<&Item> = items.iter().filter(|i| i.app_id == "claude-desktop" && i.kind == "flag").collect();
+    let umber = flags.iter().find(|i| i.title.starts_with("Device check")).unwrap();
+    assert!(!umber.found);
+    assert!(umber.detail.as_deref().unwrap().contains("flag 4002574122 off in 2 cached flags"));
+    let bridge = flags.iter().find(|i| i.title.starts_with("Remote device bridge")).unwrap();
+    assert!(bridge.found);
+    assert_eq!(bridge.count, Some(1));
+    assert!(bridge.detail.as_deref().unwrap().contains("3 tools incl. device_list_dir, device_stage_files"));
+
+    let model = find(&items, "claude-code", "model");
+    assert!(model.asked && model.found && model.severity == 0);
+    assert_eq!(model.count, Some(2));
+    assert!(model.detail.as_deref().unwrap().starts_with("1 session + 1 subagent transcript"));
+    let secret = find(&items, "claude-code", "secret");
+    assert!(secret.found && !secret.asked && secret.severity >= 2);
+    assert_eq!(secret.count, Some(1));
+    assert!(!secret.detail.as_deref().unwrap().contains(&aws));
+    assert!(!format!("{secret:?}").contains(&aws));
+    let file = find(&items, "claude-code", "file");
+    assert!(file.found);
+    assert_eq!(file.count, Some(1));
+    assert!(file.detail.as_deref().unwrap().starts_with(".env; 1 read"));
+    let tel = find(&items, "claude-code", "telemetry");
+    assert_eq!(tel.count, Some(2));
+    assert!(tel.detail.as_deref().unwrap().starts_with("1 carry your account id, 2 a device id"));
+    assert!(find(&items, "claude-code", "setting").found);
+
+    let csec = find(&items, "codex", "secret");
+    assert!(csec.found);
+    assert_eq!(csec.count, Some(1));
+    assert!(!format!("{csec:?}").contains(&gh));
+    assert!(!find(&items, "codex", "setting").found);
+    let posts = find(&items, "codex", "telemetry");
+    assert!(posts.found);
+    assert_eq!(posts.count, Some(1));
+    assert!(find(&items, "codex", "model").detail.as_deref().unwrap().contains("1 codex_exec"));
+
+    let gate = find(&items, "chatgpt", "flag");
+    assert!(!gate.found);
+    assert!(gate.detail.as_deref().unwrap().starts_with("off in the cached flags"));
+    assert!(!find(&items, "chatgpt", "diff").found);
+    let import = find(&items, "chatgpt", "file");
+    assert!(import.found && import.severity == 0);
+    assert!(import.detail.as_deref().unwrap().contains("41 sessions"));
+
+    assert!(find(&items, "gemini-cli", "setting").found);
+    assert!(!find(&items, "gemini-cli", "model").found);
+    let osec = find(&items, "opencode", "secret");
+    assert!(osec.found);
+    assert_eq!(find(&items, "opencode", "model").receiver.as_deref(), Some("your model providers (fakeprov)"));
+
+    for app in ["cursor", "chatgpt-classic", "gemini-desktop"] {
+        let rows: Vec<&Item> = items.iter().filter(|i| i.app_id == app).collect();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].found && rows[0].title == "not installed");
+    }
+
+    let text = serde_json::to_string(&to_json(&items, 1.0, &ctx, false)).unwrap();
+    assert!(!text.contains("Fake Chat"));
+    assert!(!text.contains(&aws) && !text.contains(&gh) && !text.contains("00000000-1111"));
+    assert!(serde_json::to_string(&to_json(&items, 1.0, &ctx, true)).unwrap().contains("Fake Chat About Tests"));
+    print_human(&items, 1.0, &ctx);
+
+    let db = h.0.join("wt.db");
+    let id = save(&db, 1.0, 2.0, &items).unwrap();
+    let conn = store::open(&db).unwrap();
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM scan_items WHERE scan_id = ?1", [id], |r| r.get(0)).unwrap();
+    assert_eq!(n as usize, items.len());
+    let clean: i64 = conn.query_row("SELECT COUNT(*) FROM scan_items WHERE found = 0", [], |r| r.get(0)).unwrap();
+    assert!(clean > 0);
+}
+
+#[test]
+fn window_and_all() {
+    let h = Home::new("window");
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    build_home(&h, &mut rng);
+    let recent = collect(&ctx_for(&h, Some(30.0), false));
+    let all = collect(&ctx_for(&h, None, false));
+    assert_eq!(find(&recent, "claude-code", "secret").count, Some(1));
+    assert_eq!(find(&all, "claude-code", "secret").count, Some(2));
+}
+
+#[test]
+fn clean_home_says_no() {
+    let h = Home::new("clean");
+    h.write(".claude/settings.json", br#"{"env":{"DISABLE_TELEMETRY":"1"}}"#);
+    h.write(".claude/projects/-p/s.jsonl", br#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"hello world"}]}}"#);
+    h.write(".codex/config.toml", b"[analytics]\nenabled = false\n");
+    h.write(".gemini/settings.json", br#"{"privacy":{"usageStatisticsEnabled":false}}"#);
+    h.write("Library/Application Support/Claude/fcache", &fcache(false));
+    let items = collect(&ctx_for(&h, Some(30.0), false));
+    let bad: Vec<&Item> = items.iter().filter(|i| i.not_asked_hit()).collect();
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(!answer(&items));
+    assert!(find(&items, "claude-code", "setting").detail.as_deref().unwrap().starts_with("off (DISABLE_TELEMETRY"));
+}
+
+#[test]
+fn umber_finch_traces_are_found() {
+    let h = Home::new("umber");
+    h.write("Library/Application Support/Claude/fcache", &fcache(true));
+    h.write("Library/Application Support/Claude/umber-finch-state.json", b"{}");
+    h.write("Library/Logs/Claude/main.log", b"2026-12-01 10:00:00 [info] [umber-finch] probe ok\n");
+    let items = collect(&ctx_for(&h, Some(30.0), false));
+    let umber = items.iter().find(|i| i.title.starts_with("Device check")).unwrap();
+    assert!(umber.found && umber.severity == 2);
+    let d = umber.detail.as_deref().unwrap();
+    assert!(d.contains("flag 4002574122 on") && d.contains("1 umber-finch file") && d.contains("1 [umber-finch] log line"));
+}
+
+#[test]
+fn chat_titles_and_toml() {
+    assert_eq!(claude_desktop::chat_title("New%20chat%20-%20Claude"), None);
+    assert_eq!(claude_desktop::chat_title("Claude"), None);
+    assert_eq!(claude_desktop::chat_title("Plan%20a%20trip+-%20Claude").as_deref(), Some("Plan a trip"));
+    assert_eq!(codex::toml_bool("[analytics]\nenabled = false # off\n", "analytics", "enabled"), Some(false));
+    assert_eq!(codex::toml_bool("analytics.enabled = true\n", "analytics", "enabled"), Some(true));
+    assert_eq!(codex::toml_bool("[other]\nenabled = false\n", "analytics", "enabled"), None);
+}

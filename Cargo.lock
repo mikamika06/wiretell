@@ -2138,6 +2138,7 @@ dependencies = [
  "http-body-util",
  "hudsucker",
  "libc",
+ "memchr",
  "rusqlite",
  "serde_json",
  "time",

@@ -1,0 +1,4 @@
+.build/
+build/
+fixtures/demo.db
+fixtures/demo.db-*

@@ -1,0 +1,120 @@
+use super::util::{self, plural};
+use super::{Ctx, Item};
+use memchr::memmem;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+const APP: &str = "gemini-desktop";
+
+pub fn scan(ctx: &Ctx) -> Vec<Item> {
+    let caches = ctx.p("Library/Caches/com.google.GeminiMacOS");
+    let support = ctx.p("Library/Application Support/com.google.GeminiMacOS");
+    if !caches.is_dir() && !support.is_dir() {
+        return vec![Item::new(APP, "telemetry", "not installed").detail(format!("checked {}", ctx.tilde(&support)))];
+    }
+    let logs: Vec<(PathBuf, Vec<u8>)> = util::walk(&caches.join("Logs"), 1, &|p: &Path| p.extension().is_some_and(|x| x == "log"))
+        .into_iter()
+        .filter_map(|e| std::fs::read(&e.path).ok().map(|b| (e.path, b)))
+        .collect();
+    vec![remote(ctx, &caches, &logs), clearcut(ctx, &caches, &logs), scopes(ctx, &caches, &logs)]
+}
+
+fn line_ts(line: &[u8]) -> Option<f64> {
+    let s = std::str::from_utf8(line.get(..19)?).ok()?;
+    util::local_ts(s, "%Y%m%d-%H%M%S%.3f")
+}
+
+fn lines<'a>(logs: &'a [(PathBuf, Vec<u8>)], pat: &'a [u8]) -> (u64, Option<f64>, Option<f64>, Vec<PathBuf>) {
+    let mut n = 0;
+    let mut first: Option<f64> = None;
+    let mut last: Option<f64> = None;
+    let mut paths = Vec::new();
+    for (p, b) in logs {
+        let mut hit = false;
+        for line in b.split(|&c| c == b'\n') {
+            if memmem::find(line, pat).is_none() {
+                continue;
+            }
+            n += 1;
+            hit = true;
+            if let Some(t) = line_ts(line) {
+                first = Some(first.map_or(t, |x: f64| x.min(t)));
+                last = Some(last.map_or(t, |x: f64| x.max(t)));
+            }
+        }
+        if hit {
+            paths.push(p.clone());
+        }
+    }
+    (n, first, last, paths)
+}
+
+fn remote(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {
+    let (n, first, last, paths) = lines(logs, b"[RemoteControl] Device registered");
+    if n == 0 {
+        return Item::new(APP, "flag", "Remote control registration").detail("not in the app logs").from(ctx.tilde(&caches.join("Logs")));
+    }
+    Item::new(APP, "flag", "Registered this Mac with Google as a remote-control device")
+        .found(1)
+        .count(n)
+        .seen(first, last)
+        .detail(format!("{}; the Gemini backend can ask the Mac to run its bundled tools (ExecuteRemoteTools)", plural(n, "registration", "registrations")))
+        .to("Google (robinfrontend-pa.googleapis.com)")
+        .from(util::evidence(ctx, &paths, 2))
+}
+
+fn clearcut(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {
+    let (n, first, last, paths) = lines(logs, b"ClearcutServiceImpl");
+    let (failed, _, _, _) = lines(logs, b"Clearcut upload failed");
+    let perf = util::walk(&caches.join("PerformanceLogs"), 0, &|p: &Path| p.extension().is_some_and(|x| x == "json"));
+    if n == 0 {
+        return Item::new(APP, "telemetry", "Usage logging to Google (Clearcut)").detail("not in the app logs").from(ctx.tilde(&caches.join("Logs")));
+    }
+    let mut detail = format!("{} in its log, {} of them failed uploads", plural(n, "Clearcut line", "Clearcut lines"), util::num(failed));
+    if !perf.is_empty() {
+        detail.push_str(&format!("; {} kept on disk", plural(perf.len() as u64, "performance report", "performance reports")));
+    }
+    Item::new(APP, "telemetry", "Usage logging to Google (Clearcut)")
+        .found(1)
+        .count(n)
+        .seen(first, last)
+        .detail(detail)
+        .to("Google (play.googleapis.com/log)")
+        .from(util::evidence(ctx, &paths, 2))
+}
+
+fn scopes(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {
+    let prefix = b"https://www.googleapis.com/auth/";
+    let mut set = BTreeSet::new();
+    for (_, b) in logs {
+        for i in memmem::find_iter(b, prefix) {
+            let s = i + prefix.len();
+            let e = b[s..].iter().position(|c| !(c.is_ascii_alphanumeric() || *c == b'.' || *c == b'_')).map(|x| s + x).unwrap_or(b.len());
+            if e > s {
+                set.insert(String::from_utf8_lossy(&b[s..e]).into_owned());
+            }
+        }
+    }
+    if set.is_empty() {
+        return Item::new(APP, "setting", "Google account access").detail("no token scopes in the app logs").from(ctx.tilde(&caches.join("Logs")));
+    }
+    let wide: Vec<&str> = ["drive", "calendar", "photos.image.readonly", "cloud-platform", "cclog"].into_iter().filter(|w| set.contains(*w)).collect();
+    let mut names = Vec::new();
+    if set.contains("drive") {
+        names.push("Drive");
+    }
+    if set.contains("calendar") {
+        names.push("Calendar");
+    }
+    if set.iter().any(|s| s.starts_with("photos")) {
+        names.push("Photos");
+    }
+    let title = if names.is_empty() { "Signed in to Google".to_string() } else { format!("Signed in with access to your Google {}", names.join(", ")) };
+    Item::new(APP, "setting", title)
+        .asked()
+        .found(0)
+        .count(set.len() as u64)
+        .detail(format!("{} incl. {}", plural(set.len() as u64, "token scope", "token scopes"), wide.join(", ")))
+        .to("Google")
+        .from(ctx.tilde(&caches.join("Logs")))
+}

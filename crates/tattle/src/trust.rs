@@ -208,6 +208,8 @@ pub fn untrust_all() -> Result<Vec<String>> {
             others.iter().map(|c| c.sha1.as_str()).collect::<Vec<_>>().join(", ")
         ));
     }
-    undo::update(|c| c.retain(|e| e["kind"].as_str() != Some("trust")))?;
+    if undo::changes().iter().any(|e| e["kind"].as_str() == Some("trust")) {
+        undo::update(|c| c.retain(|e| e["kind"].as_str() != Some("trust")))?;
+    }
     Ok(did)
 }

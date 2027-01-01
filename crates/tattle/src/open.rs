@@ -506,11 +506,11 @@ fn serve_inner(o: ServeOpts) -> Result<()> {
             let mut s = seen.lock().unwrap();
             if s.get(&host).map(|t| t.elapsed() > Duration::from_secs(30)).unwrap_or(true) {
                 s.insert(host.clone(), Instant::now());
-                let _ = tx.lock().unwrap().send(crate::writer::Msg::TlsFail {
+                let _ = tx.lock().unwrap().send(crate::writer::Msg::Passthrough {
                     ts: store::now(),
                     host,
                     port: p,
-                    error: "not decrypted: the wiretell CA is not trusted on this Mac (run `wiretell trust`); host seen, content passed through".into(),
+                    reason: Some("passed through unread: the wiretell CA is not trusted on this Mac yet (run `wiretell trust`)".into()),
                 });
             }
             false

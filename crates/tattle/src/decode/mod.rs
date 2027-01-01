@@ -1,4 +1,5 @@
 mod anthropic;
+mod cursor;
 mod events;
 mod google;
 mod openai;
@@ -96,7 +97,7 @@ pub fn vendor_of(host: &str) -> &'static str {
         "launchdarkly"
     } else if ends("honeycomb.io") {
         "honeycomb"
-    } else if ends("cursor.sh") || ends("cursor.com") || ends("cursorapi.com") {
+    } else if ends("cursor.sh") || ends("cursor.com") || ends("cursorapi.com") || ends("cursor-cdn.com") || ends("cursorvm.com") {
         "cursor"
     } else if ends("openrouter.ai") {
         "openrouter"
@@ -118,6 +119,10 @@ pub fn vendor_of(host: &str) -> &'static str {
         "cloudflare"
     } else if ends("stripe.com") || ends("stripe.network") {
         "stripe"
+    } else if ends("apple.com") || ends("icloud.com") {
+        "apple"
+    } else if ends("withpersona.com") {
+        "persona"
     } else {
         "other"
     }
@@ -136,7 +141,7 @@ pub fn receiver_name(host: &str) -> String {
     }
 }
 
-const TRACKERS: &[&str] = &["datadog", "sentry", "statsig", "segment", "amplitude", "mixpanel", "posthog", "honeycomb", "sift", "intercom"];
+const TRACKERS: &[&str] = &["datadog", "sentry", "statsig", "segment", "amplitude", "mixpanel", "posthog", "honeycomb", "sift", "intercom", "launchdarkly"];
 
 fn is_telemetry_path(host: &str, path: &str) -> bool {
     let h = host.to_ascii_lowercase();
@@ -201,13 +206,28 @@ pub fn decode(inp: &Input) -> Decoded {
     let label = anthropic::label(inp.host, path)
         .or_else(|| openai::label(inp.host, path))
         .or_else(|| google::label(inp.host, path))
-        .or_else(|| telemetry::label(inp.host, path));
-    let mut d = sift::decode(inp)
+        .or_else(|| cursor::label(inp.host, path))
+        .or_else(|| telemetry::label(inp.host, path))
+        .or_else(|| misc_label(inp.host, path));
+    let specific = sift::decode(inp)
+        .or_else(|| cursor::decode(inp))
         .or_else(|| anthropic::decode(inp, json.as_ref()))
         .or_else(|| openai::decode(inp, json.as_ref()))
         .or_else(|| google::decode(inp, json.as_ref()))
-        .or_else(|| telemetry::decode(inp, json.as_ref()))
-        .unwrap_or_else(|| generic(inp, json.as_ref()));
+        .or_else(|| match &label {
+            Some(l) if l.kind != "telemetry" => None,
+            _ => telemetry::decode(inp, json.as_ref()),
+        });
+    let generic_used = specific.is_none();
+    let mut d = specific.unwrap_or_else(|| generic(inp, json.as_ref()));
+    if generic_used {
+        if let Some(l) = label.as_ref().filter(|l| !l.event.is_empty()) {
+            d.summary = Some(match d.summary.take() {
+                Some(s) => format!("{} · {s}", l.event),
+                None => l.event.to_string(),
+            });
+        }
+    }
     if let Some(l) = &label {
         if d.kind.is_empty() {
             d.kind = l.kind.to_string();
@@ -255,6 +275,47 @@ pub fn decode(inp: &Input) -> Decoded {
     d
 }
 
+fn misc_label(host: &str, path: &str) -> Option<Label> {
+    let h = host.to_ascii_lowercase();
+    let p = path.to_ascii_lowercase();
+    if (h == "github.com" || h.ends_with(".github.com")) && (p.ends_with("/info/refs") || p.ends_with("/git-upload-pack")) {
+        return lab("update", "git fetch");
+    }
+    if h.starts_with("models.") && (h.ends_with("opencode.ai") || h.ends_with("models.dev")) {
+        return lab("config", "model catalog");
+    }
+    if h.ends_with("opencode.ai") && (p.contains("/update") || p.ends_with("/cli.json")) {
+        return lab("update", "update check");
+    }
+    if p.contains("/.well-known/oauth") || p.contains("/.well-known/openid") {
+        if p.contains("mcp") || h.starts_with("mcp.") {
+            return lab("mcp", "connector OAuth discovery");
+        }
+        return lab("auth", "OAuth discovery");
+    }
+    if h.ends_with("challenges.cloudflare.com") || p.contains("/cdn-cgi/challenge-platform") || p.contains("/turnstile/") {
+        return lab_v("telemetry", "Cloudflare bot check (browser fingerprint)", "cloudflare");
+    }
+    None
+}
+
+fn mcp_summary(v: &Value) -> Option<(String, String)> {
+    let first = match v {
+        Value::Array(a) => a.first()?,
+        other => other,
+    };
+    first.get("jsonrpc")?;
+    let method = first.get("method").and_then(|m| m.as_str()).unwrap_or("response");
+    let mut s = format!("MCP {method}");
+    if let Some(n) = first.pointer("/params/name").and_then(|n| n.as_str()) {
+        s.push_str(&format!(" {n}"));
+    }
+    if let Some(c) = first.pointer("/params/clientInfo/name").and_then(|n| n.as_str()) {
+        s.push_str(&format!(" from {c}"));
+    }
+    Some((format!("mcp {method}"), s))
+}
+
 fn section(out: &mut String, title: &str) {
     if !out.is_empty() {
         if !out.ends_with('\n') {
@@ -277,6 +338,9 @@ const DATA_HEADERS: &[(&str, &str)] = &[
     ("x-gemini-api-privileged-user-id", "installation id, sent while usage statistics are on"),
     ("oai-device-id", "device id"),
     ("x-claude-code-session-id", ""),
+    ("x-cursor-checksum", "timestamp + machine ids"),
+    ("x-ghost-mode", "privacy mode"),
+    ("x-cursor-", ""),
 ];
 
 fn header_view(headers: &[(String, String)]) -> String {
@@ -294,6 +358,10 @@ fn header_view(headers: &[(String, String)]) -> String {
             continue;
         }
         let name = if note.is_empty() { lk.clone() } else { format!("{lk} ({note})") };
+        if lk == "x-cursor-checksum" {
+            cursor::checksum_lines(&name, v, &mut out);
+            continue;
+        }
         let t = v.trim_start();
         if t.starts_with('{') || t.starts_with('[') {
             render::render_string(v, &name, &mut out, 0);
@@ -334,6 +402,9 @@ pub fn looks_json(b: &[u8]) -> bool {
 fn generic(inp: &Input, json: Option<&Value>) -> Decoded {
     let view = body_view(inp, json);
     let kb = human_bytes(inp.body.len() as u64);
+    if let Some((event, s)) = json.and_then(mcp_summary) {
+        return Decoded::new("", "", &event, Some(format!("{s} · {kb}")), view);
+    }
     let summary = if inp.body.is_empty() {
         None
     } else {
@@ -434,7 +505,7 @@ pub fn context_notes<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut outside = 0usize;
     let mut skills = 0usize;
     let mut listing: Option<usize> = None;
-    let mut push = |notes: &mut Vec<String>, s: &str| {
+    let push = |notes: &mut Vec<String>, s: &str| {
         if !notes.iter().any(|n| n == s) {
             notes.push(s.to_string());
         }
@@ -444,9 +515,10 @@ pub fn context_notes<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<String> {
     for t in &all {
         for l in t.lines() {
             let l = l.trim();
-            if let Some(rest) = l.strip_prefix("Working directory:").or_else(|| l.strip_prefix("Primary working directory:")) {
-                if cwd.is_none() {
-                    cwd = Some(rest.trim().to_string());
+            if let Some(i) = l.find("orking directory:") {
+                let rest = l[i + "orking directory:".len()..].trim();
+                if cwd.is_none() && rest.starts_with('/') {
+                    cwd = Some(rest.to_string());
                 }
             }
             if let Some(rest) = l.strip_prefix("<cwd>") {
@@ -476,7 +548,9 @@ pub fn context_notes<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<String> {
             let n = t.lines().filter(|l| l.contains("├───") || l.contains("└───")).count();
             listing = Some(listing.unwrap_or(0).max(n));
         }
-        skills += t.matches("<skill>").count();
+        if t.contains("<available_skills>") {
+            skills += t.matches("<skill>").count();
+        }
         for l in t.lines() {
             let l = l.trim();
             let p = l

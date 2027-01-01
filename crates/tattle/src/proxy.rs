@@ -347,7 +347,7 @@ pub async fn start_scoped(listener: TcpListener, tx: Sender<Msg>, gate: Option<G
                 let fresh = m.get(&host).map(|t| t.elapsed() > Duration::from_secs(30)).unwrap_or(true);
                 if fresh {
                     m.insert(host.clone(), Instant::now());
-                    let _ = ptx.send(Msg::Passthrough { ts: crate::store::now(), host, port });
+                    let _ = ptx.send(Msg::Passthrough { ts: crate::store::now(), host, port, reason: None });
                 }
                 false
             }))

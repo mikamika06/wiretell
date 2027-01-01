@@ -21,7 +21,7 @@ pub enum Msg {
         error: Option<String>,
     },
     TlsFail { ts: f64, host: String, port: u16, error: String },
-    Passthrough { ts: f64, host: String, port: u16 },
+    Passthrough { ts: f64, host: String, port: u16, reason: Option<String> },
     Flush(SyncSender<()>),
     Stop,
 }
@@ -88,8 +88,8 @@ fn run(conn: Connection, cfg: WriterCfg, detector: Arc<Detector>, rx: Receiver<M
             Msg::TlsFail { ts, host, port, error } => {
                 let _ = insert_tls_fail(&conn, &cfg, ts, &host, port, &error);
             }
-            Msg::Passthrough { ts, host, port } => {
-                let _ = insert_passthrough(&conn, &cfg, ts, &host, port);
+            Msg::Passthrough { ts, host, port, reason } => {
+                let _ = insert_passthrough(&conn, &cfg, ts, &host, port, reason.as_deref());
             }
             Msg::Flush(done) => {
                 let _ = done.send(());
@@ -223,11 +223,11 @@ fn update_response(conn: &Connection, id: i64, status: Option<u16>, res_body: &[
     Ok(())
 }
 
-fn insert_passthrough(conn: &Connection, cfg: &WriterCfg, ts: f64, host: &str, port: u16) -> anyhow::Result<()> {
+fn insert_passthrough(conn: &Connection, cfg: &WriterCfg, ts: f64, host: &str, port: u16, reason: Option<&str>) -> anyhow::Result<()> {
     let vendor = decode::vendor_of(host);
     conn.execute(
         "INSERT INTO flows(session_id, ts, app_id, vendor, kind, event, summary, method, scheme, host, port, path) VALUES (?1,?2,?3,?4,'passthrough','not read',?5,'CONNECT','https',?6,?7,'')",
-        params![cfg.session_id, ts, cfg.app_id, vendor, "passed through unread: not an AI vendor's domain, so wiretell's certificate cannot sign for it", host, port],
+        params![cfg.session_id, ts, cfg.app_id, vendor, reason.unwrap_or("passed through unread: not an AI vendor's domain, so wiretell's certificate cannot sign for it"), host, port],
     )?;
     Ok(())
 }

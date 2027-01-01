@@ -5,9 +5,11 @@ mod detect;
 mod home;
 mod open;
 mod proxy;
+mod redecode;
 mod report;
 mod rules;
 mod run;
+mod scan;
 mod store;
 mod sysproxy;
 mod trust;
@@ -28,6 +30,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    #[command(about = "Look back: read local caches, logs and transcripts and say what already left this Mac (no network, no certificate)")]
+    Scan {
+        #[arg(long, default_value_t = 30, help = "Transcripts modified in the last N days")]
+        days: u32,
+        #[arg(long, help = "All transcripts, any age")]
+        all: bool,
+        #[arg(long, help = "JSON for machines")]
+        json: bool,
+        #[arg(long, help = "Print the chat titles found in beacons")]
+        show_titles: bool,
+    },
     #[command(about = "Run a CLI agent through wiretell and print what it sent when it exits", trailing_var_arg = true)]
     Run {
         #[arg(long, help = "App id to record under (default: guessed from the command)")]
@@ -115,6 +128,23 @@ enum Cmd {
     },
     #[command(about = "Where wiretell keeps its files")]
     Where,
+    #[command(hide = true)]
+    Redecode {
+        #[arg(short, long)]
+        session: Option<i64>,
+        #[arg(long)]
+        flow: Option<i64>,
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        host: String,
+        #[arg(long, default_value = "/")]
+        path: String,
+        #[arg(long, default_value = "POST")]
+        method: String,
+        #[arg(long)]
+        content_type: Option<String>,
+    },
     #[command(about = "Launch a GUI app (ChatGPT, ChatGPT Classic, Claude, Gemini, Cursor, or a path to an .app) through wiretell")]
     Open {
         #[arg(help = "chatgpt | chatgpt-classic | claude | gemini | cursor | /path/to/App.app")]
@@ -171,6 +201,7 @@ fn main() {
 
 fn real_main(cli: Cli) -> Result<i32> {
     match cli.cmd {
+        Cmd::Scan { days, all, json, show_titles } => scan::run(scan::Opts { days, all, json, show_titles }),
         Cmd::Run { app, project, quiet, cmd } => run::run(run::RunOpts { cmd, app, project, quiet }),
         Cmd::Proxy { port, app, name, project, exit_with_pid, mode } => {
             let name = name.unwrap_or_else(|| app.clone());
@@ -284,6 +315,7 @@ fn real_main(cli: Cli) -> Result<i32> {
         Cmd::Trust => trust::trust(),
         Cmd::Untrust => trust::untrust(),
         Cmd::Undo { purge } => undo::undo(purge),
+        Cmd::Redecode { session, flow, file, host, path, method, content_type } => redecode::run(redecode::Opts { session, flow, file, host, path, method, content_type }),
         Cmd::Where => {
             println!("home     {}", home::home().display());
             println!("database {}", home::db().display());

@@ -1,8 +1,8 @@
-use super::render::{render_string, render_value};
+use super::render::{base64_json, render_string, render_value};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-fn leaves<'a>(v: &'a Value, path: String, out: &mut Vec<(String, &'a Value)>, depth: usize) {
+fn leaves(v: &Value, path: String, out: &mut Vec<(String, Value)>, depth: usize) {
     match v {
         Value::Object(m) if !m.is_empty() && depth < 48 => {
             for (k, x) in m {
@@ -15,7 +15,23 @@ fn leaves<'a>(v: &'a Value, path: String, out: &mut Vec<(String, &'a Value)>, de
                 leaves(x, format!("{path}[{i}]"), out, depth + 1);
             }
         }
-        _ => out.push((path, v)),
+        Value::String(s) if depth < 48 && !path.is_empty() => {
+            let t = s.trim_start();
+            if (t.starts_with('{') || t.starts_with('[')) && t.len() > 1 {
+                if let Ok(inner) = serde_json::from_str::<Value>(t) {
+                    if inner.is_object() || inner.is_array() {
+                        leaves(&inner, format!("{path}⟨json⟩"), out, depth + 1);
+                        return;
+                    }
+                }
+            }
+            if let Some(inner) = base64_json(s) {
+                leaves(&inner, format!("{path}⟨base64⟩"), out, depth + 1);
+                return;
+            }
+            out.push((path, v.clone()));
+        }
+        _ => out.push((path, v.clone())),
     }
 }
 
@@ -31,7 +47,7 @@ pub fn render(events: &[(String, &Value)], out: &mut String) {
     if n == 0 {
         return;
     }
-    let flat: Vec<Vec<(String, &Value)>> = events
+    let flat: Vec<Vec<(String, Value)>> = events
         .iter()
         .map(|(_, v)| {
             let mut o = Vec::new();
@@ -41,12 +57,12 @@ pub fn render(events: &[(String, &Value)], out: &mut String) {
         .collect();
     let mut common: HashSet<&str> = HashSet::new();
     if n >= 2 {
-        let maps: Vec<HashMap<&str, &Value>> = flat.iter().skip(1).map(|f| f.iter().map(|(p, v)| (p.as_str(), *v)).collect()).collect();
+        let maps: Vec<HashMap<&str, &Value>> = flat.iter().skip(1).map(|f| f.iter().map(|(p, v)| (p.as_str(), v)).collect()).collect();
         for (p, v) in &flat[0] {
             if p.is_empty() {
                 continue;
             }
-            if maps.iter().all(|m| m.get(p.as_str()) == Some(v)) {
+            if maps.iter().all(|m| m.get(p.as_str()).copied() == Some(v)) {
                 common.insert(p.as_str());
             }
         }

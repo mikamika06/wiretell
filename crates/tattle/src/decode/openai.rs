@@ -49,6 +49,12 @@ pub fn label(host: &str, path: &str) -> Option<Label> {
     if p.contains("/devicecheck") {
         return lab("telemetry", "Apple DeviceCheck");
     }
+    if p.contains("/sentinel/") {
+        return lab("telemetry", "sentinel (anti-abuse check)");
+    }
+    if h.starts_with("auth.") || h.starts_with("auth0.") {
+        return lab("auth", "OpenAI sign-in");
+    }
     if p.contains("/obi/") {
         return lab("telemetry", "consent sync token (obi)");
     }
@@ -64,7 +70,13 @@ pub fn label(host: &str, path: &str) -> Option<Label> {
     if p.contains("/ps/apps/batch") || p.contains("/plugins") || p.contains("/ps/plugins") {
         return lab("config", "plugins and apps");
     }
-    if p.contains("/settings") || p.contains("/accounts/check") || p.ends_with("/me") || p.contains("/profiles/me") || p.contains("/wham/usage") {
+    if p.contains("/eligibility") {
+        return lab("config", "eligibility check");
+    }
+    if p.contains("/notifications/subscription") || p.contains("/notification/subscriptions") {
+        return lab("other", "push notification registration");
+    }
+    if p.contains("/settings") || p.contains("/accounts/") || p.ends_with("/me") || p.contains("/profiles/me") || p.contains("/wham/usage") || p.contains("/onboarding/") {
         return lab("config", "account and settings");
     }
     if p.contains("/ps/mcp") {
@@ -94,6 +106,9 @@ pub fn decode(inp: &Input, json: Option<&Value>) -> Option<Decoded> {
         return Some(obi(inp, json));
     }
     let v = json?;
+    if host == "ab.chatgpt.com" && p.contains("otlp") {
+        return Some(telemetry::otlp(v, "statsig", "Statsig metrics via ab.chatgpt.com"));
+    }
     if p.contains("/rgstr") && (is_oa || host.contains("statsig") || host.contains("featureassets") || host.contains("prodregistryv2")) {
         return Some(statsig_events(inp, v));
     }
@@ -477,6 +492,9 @@ fn user_fields(u: &Value) -> Vec<String> {
     }
     if u.pointer("/customIDs/ads_segment_id").map(|x| !x.is_null()).unwrap_or(false) {
         f.push("ads segment".to_string());
+    }
+    if u.pointer("/customIDs/stableID").and_then(|x| x.as_str()).map(|s| !s.is_empty()).unwrap_or(false) {
+        f.push("stable id".to_string());
     }
     f
 }

@@ -14,6 +14,36 @@ pub fn label(host: &str, path: &str) -> Option<Label> {
     if h.contains("sentry.io") {
         return lab("telemetry", "Sentry");
     }
+    if h.ends_with("statsigapi.net") || h.ends_with("featureassets.org") || h.ends_with("prodregistryv2.org") || h.ends_with("statsig.com") {
+        if p.contains("/initialize") || p.contains("/download_config_specs") || p.contains("/get_id_lists") {
+            return lab("config", "Statsig initialize");
+        }
+        if p.contains("sdk_exception") {
+            return lab("telemetry", "Statsig SDK error report");
+        }
+        return lab("telemetry", "Statsig events");
+    }
+    if h.ends_with("segment.io") || h.ends_with("segment.com") {
+        return lab("telemetry", "Segment events");
+    }
+    if h.ends_with("amplitude.com") {
+        return lab("telemetry", "Amplitude events");
+    }
+    if h.ends_with("mixpanel.com") {
+        return lab("telemetry", "Mixpanel events");
+    }
+    if h.ends_with("posthog.com") {
+        return lab("telemetry", "PostHog events");
+    }
+    if h.contains("appattest.apple.com") || h.ends_with("devicecheck.apple.com") {
+        return lab("telemetry", "Apple App Attest");
+    }
+    if h == "inquiry.withpersona.com" {
+        return lab("other", "ID verification (Persona)");
+    }
+    if h == "cloudflare-dns.com" || p.contains("/dns-query") {
+        return lab("other", "DNS over HTTPS");
+    }
     None
 }
 
@@ -103,7 +133,7 @@ pub fn decode(inp: &Input, json: Option<&Value>) -> Option<Decoded> {
         }
     };
     if v.get("resourceSpans").is_some() || v.get("resourceLogs").is_some() || v.get("resourceMetrics").is_some() {
-        return Some(otlp(v, vendor));
+        return Some(otlp(v, &vendor, "otlp"));
     }
     let mut out = String::new();
     let mut names = Vec::new();
@@ -129,8 +159,11 @@ pub fn decode(inp: &Input, json: Option<&Value>) -> Option<Decoded> {
             render_value(v, "", &mut out, 0);
         }
     }
-    let summary = if names.is_empty() { None } else { Some(events::summary("", &names)) };
-    Some(Decoded::new(&vendor, "telemetry", &short_event_label(inp), summary, out))
+    let named_label = label(inp.host, path_only(inp.path)).map(|l| l.event.to_string());
+    let head = named_label.clone().unwrap_or_default();
+    let summary = if names.is_empty() { None } else { Some(events::summary(&head, &names)) };
+    let event = named_label.unwrap_or_else(|| short_event_label(inp));
+    Some(Decoded::new(&vendor, "telemetry", &event, summary, out))
 }
 
 fn short_event_label(inp: &Input) -> String {
@@ -235,7 +268,7 @@ pub fn rum(inp: &Input, json: Option<&Value>) -> Option<Decoded> {
     Some(Decoded::new("datadog", "telemetry", &label, Some(events::summary(&label, &names)), out))
 }
 
-fn otlp(v: &Value, vendor: String) -> Decoded {
+pub fn otlp(v: &Value, vendor: &str, label: &str) -> Decoded {
     let mut names = Vec::new();
     let mut out = String::new();
     render_value(v, "", &mut out, 0);
@@ -246,7 +279,8 @@ fn otlp(v: &Value, vendor: String) -> Decoded {
             }
         }
     }
-    Decoded::new(&vendor, "telemetry", "otlp", Some(format!("{} items: {}", names.len(), super::count_names(&names, 4))), out)
+    let head = if label == "otlp" { String::new() } else { format!("{label} · ") };
+    Decoded::new(vendor, "telemetry", label, Some(format!("{head}{}: {}", super::plural(names.len(), "item", "items"), super::count_names(&names, 4))), out)
 }
 
 pub fn sentry(s: &str, via_host: Option<&str>) -> Decoded {
