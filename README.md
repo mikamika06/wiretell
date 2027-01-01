@@ -11,22 +11,23 @@ This reads only files that are already on your disk: app caches, logs and local 
 On my Mac on 1 January 2027 (shortened):
 
 ```
-wiretell scan · read-only, no network, no certificate · 4.5 s
+wiretell scan · read-only, no network, no certificate · 3.9 s
 
-Did your AI apps send anything you didn't ask for? Yes
+Did your AI apps send anything you didn't ask for? Yes: 5 of 9 apps sent things you didn't ask for (Claude.app, Gemini.app, Claude Code, codex CLI, opencode) · 166 key-like strings
 
-Claude.app
+Claude.app 20.12914.0
   ● Sift fraud beacon with your account id · 4 · 1 Jan 2027
     4 of 4 carried your account UUID; each also carries ~75 device fingerprint fields · to Sift Science (s-cdn.anthropic.com)
-ChatGPT.app (Codex)
+ChatGPT.app (Codex) 26.1218.102019
   ● Code-diff upload switch was on in the app's cached flags (Statsig gate 586515394) · 2 Sep 2026
+    … · live value recorded by wiretell on 1 Jan 2027: off
   checked, nothing found: Code diffs staged or sent for upload
-Claude Code
+Claude Code 2.1.358
   ● Read 2 secret-looking files and sent the contents to Anthropic
     .env ×2; 3 reads · to Anthropic (api.anthropic.com)
   ● Analytics: on (default)
   ○ Prompts, code and files sent to the model (what you asked for) · 179,399
-gemini CLI
+gemini CLI 0.42.0
   ● Usage statistics: on (default)
   checked, nothing found: Conversations with the model
 ```
@@ -100,6 +101,6 @@ Measured on an M4 Max, 1 January 2027 (`packaging/MEASUREMENTS.md` has the metho
 | Proxy memory | 11.6 MB idle, 22 MB under 500 parallel requests |
 | Added latency | +0.2 ms median on a kept-alive connection |
 | `wiretell run` start-up | 8.4 ms |
-| `wiretell scan`, 30 days | 4.5 s over 18.7 GB of Claude Code transcripts |
+| `wiretell scan`, 30 days | 3.9 s over 18.7 GB of Claude Code transcripts |
 
 Large uploads raise memory: 20 uploads of 5 MB, 5 at a time, peaked at 161 MB.

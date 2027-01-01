@@ -220,12 +220,12 @@ fn scans_synthetic_home() {
     assert!(!beacon.detail.as_deref().unwrap().contains("Fake Chat"));
     assert!(beacon.evidence.as_deref().unwrap().starts_with("~/Library/Application Support/Claude/Cache"));
 
-    let flags: Vec<&Item> = items.iter().filter(|i| i.app_id == "claude-desktop" && i.kind == "flag").collect();
+    let flags: Vec<&Item> = items.iter().filter(|i| i.app_id == "claude-desktop").collect();
     let umber = flags.iter().find(|i| i.title.starts_with("Device check")).unwrap();
     assert!(!umber.found);
     assert!(umber.detail.as_deref().unwrap().contains("flag 4002574122 off in 2 cached flags"));
     let bridge = flags.iter().find(|i| i.title.starts_with("Remote device bridge")).unwrap();
-    assert!(bridge.found);
+    assert!(bridge.found && bridge.kind == "telemetry" && bridge.counts());
     assert_eq!(bridge.count, Some(1));
     assert!(bridge.detail.as_deref().unwrap().contains("3 tools incl. device_list_dir, device_stage_files"));
 
@@ -285,7 +285,10 @@ fn scans_synthetic_home() {
     assert_eq!(vers.iter().find(|v| v.0 == "codex").unwrap().1, None);
     let (yes, line) = answer_line(&items);
     assert!(yes);
-    assert!(line.starts_with("Yes: 5 of 9 apps sent things you didn't ask for (Claude.app, Claude Code, codex CLI, gemini CLI, opencode) · 3 key-like strings"), "{line}");
+    assert!(line.starts_with("Yes: 4 of 9 apps sent things you didn't ask for (Claude.app, Claude Code, codex CLI, opencode) · 3 key-like strings"), "{line}");
+    let gsetting = find(&items, "gemini-cli", "setting");
+    assert!(gsetting.is_red() && !gsetting.counts());
+    assert!(find(&items, "claude-code", "setting").is_red());
     let text = serde_json::to_string(&to_json(&items, 1.0, &ctx, false, &vers)).unwrap();
     assert!(!text.contains("Fake Chat"));
     assert!(!text.contains(&aws) && !text.contains(&gh) && !text.contains("00000000-1111"));
@@ -321,7 +324,7 @@ fn clean_home_says_no() {
     h.write(".gemini/settings.json", br#"{"privacy":{"usageStatisticsEnabled":false}}"#);
     h.write("Library/Application Support/Claude/fcache", &fcache(false));
     let items = collect(&ctx_for(&h, Some(30.0), false));
-    let bad: Vec<&Item> = items.iter().filter(|i| i.not_asked_hit()).collect();
+    let bad: Vec<&Item> = items.iter().filter(|i| i.is_red()).collect();
     assert!(bad.is_empty(), "{bad:?}");
     assert!(!answer(&items));
     assert!(find(&items, "claude-code", "setting").detail.as_deref().unwrap().starts_with("off (DISABLE_TELEMETRY"));
@@ -381,7 +384,8 @@ fn diff_gate_on_is_reported() {
     assert!(gate.title.starts_with("Code-diff upload switch was on"));
     assert!(gate.detail.as_deref().unwrap().contains("rule \"disabled\""));
     assert_eq!(gate.first_seen, Some(1_788_332_725.586));
-    assert!(answer(&items));
+    assert!(gate.is_red() && !gate.counts());
+    assert!(!answer(&items));
 }
 
 #[test]
@@ -436,4 +440,25 @@ fn live_gate_from_recorded_bootstrap() {
     h2.write("Library/Application Support/Codex/Default/Local Storage/leveldb/CURRENT", b"");
     let items = collect(&ctx_for(&h2, Some(30.0), false));
     assert!(find(&items, "chatgpt", "flag").detail.as_deref().unwrap().ends_with("run `wiretell open ChatGPT` to see today's value"));
+}
+
+#[test]
+fn settings_and_documented_ids_do_not_make_a_yes() {
+    let h = Home::new("noproof");
+    h.write(".gemini/settings.json", b"{}");
+    h.write(".gemini/installation_id", b"fake-install-id");
+    h.write(".codex/config.toml", b"model = \"x\"\n");
+    h.write(
+        "Library/Application Support/Cursor/User/globalStorage/storage.json",
+        br#"{"telemetry.machineId":"fake-machine-id","telemetry.devDeviceId":"fake-dev-id"}"#,
+    );
+    let items = collect(&ctx_for(&h, Some(30.0), false));
+    assert!(find(&items, "gemini-cli", "setting").is_red());
+    assert!(find(&items, "codex", "setting").is_red());
+    let ids = find(&items, "cursor", "info");
+    assert!(ids.found && ids.severity == 1 && !ids.is_red() && !ids.counts());
+    assert_eq!(ids.count, Some(2));
+    let (yes, line) = answer_line(&items);
+    assert!(!yes, "{line}");
+    assert_eq!(line, "No: nothing you didn't ask for was found in 9 apps");
 }

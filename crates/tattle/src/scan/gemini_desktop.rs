@@ -54,7 +54,7 @@ fn remote(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {
     if n == 0 {
         return Item::new(APP, "flag", "Remote control registration").detail("not in the app logs").from(ctx.tilde(&caches.join("Logs")));
     }
-    Item::new(APP, "flag", "Registered this Mac with Google as a remote-control device")
+    Item::new(APP, "identifier", "Registered this Mac with Google as a remote-control device")
         .found(1)
         .count(n)
         .seen(first, last)

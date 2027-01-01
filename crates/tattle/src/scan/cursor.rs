@@ -33,11 +33,11 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     let mut out = Vec::new();
     if ids > 0 {
         out.push(
-            Item::new(APP, "identifier", format!("{} attached to its requests", plural(ids, "machine id", "machine ids")))
+            Item::new(APP, "info", format!("{} that Cursor is documented to attach to its requests", plural(ids, "machine id", "machine ids")))
                 .found(1)
                 .count(ids)
                 .seen(first, last)
-                .detail(format!("{left}telemetry machineId, macMachineId, devDeviceId (x-cursor-checksum header and telemetry)"))
+                .detail(format!("{left}telemetry machineId, macMachineId, devDeviceId; no local record of its requests, so this is documentation, not proof"))
                 .to("Cursor (api2.cursor.sh)")
                 .from(ctx.tilde(&storage)),
         );

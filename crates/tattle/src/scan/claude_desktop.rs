@@ -323,7 +323,7 @@ fn bridge(ctx: &Ctx, logs: &Logs) -> Item {
     if !named.is_empty() {
         detail.push_str(&format!(" incl. {}", named.join(", ")));
     }
-    Item::new(APP, "flag", title)
+    Item::new(APP, "telemetry", title)
         .found(1)
         .count(n)
         .seen(first, last)

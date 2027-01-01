@@ -37,6 +37,8 @@ pub const APPS: &[(&str, &str)] = &[
     ("cursor", "Cursor"),
 ];
 
+pub const NO_PROOF_KINDS: &[&str] = &["setting", "flag", "info"];
+
 #[derive(Clone, Debug, Default)]
 pub struct Item {
     pub app_id: &'static str,
@@ -92,8 +94,11 @@ impl Item {
         self.evidence = (!e.is_empty()).then_some(e);
         self
     }
-    fn not_asked_hit(&self) -> bool {
-        self.found && self.severity > 0 && (!self.asked || self.kind == "secret")
+    pub fn is_red(&self) -> bool {
+        self.found && self.severity > 0 && self.kind != "info" && (!self.asked || self.kind == "secret")
+    }
+    pub fn counts(&self) -> bool {
+        self.is_red() && !NO_PROOF_KINDS.contains(&self.kind)
     }
 }
 
@@ -190,7 +195,7 @@ pub fn collect(ctx: &Ctx) -> Vec<Item> {
 }
 
 pub fn answer(items: &[Item]) -> bool {
-    items.iter().any(|i| i.not_asked_hit())
+    items.iter().any(|i| i.counts())
 }
 
 fn short_name(app: &str) -> &str {
@@ -198,7 +203,7 @@ fn short_name(app: &str) -> &str {
 }
 
 pub fn apps_sent(items: &[Item]) -> Vec<&'static str> {
-    APPS.iter().filter(|(id, _)| items.iter().any(|i| i.app_id == *id && i.not_asked_hit())).map(|(_, name)| *name).collect()
+    APPS.iter().filter(|(id, _)| items.iter().any(|i| i.app_id == *id && i.counts())).map(|(_, name)| *name).collect()
 }
 
 pub fn key_like(items: &[Item]) -> u64 {
@@ -381,9 +386,9 @@ fn print_human(items: &[Item], secs: f64, ctx: &Ctx, vers: &[(&str, Option<Strin
             None => println!("{}", p.bold(name)),
         }
         let mut found: Vec<&&Item> = mine.iter().filter(|i| i.found).collect();
-        found.sort_by_key(|i| (!i.not_asked_hit(), std::cmp::Reverse(i.severity)));
+        found.sort_by_key(|i| (!i.counts(), !i.is_red(), std::cmp::Reverse(i.severity)));
         for i in found {
-            let red = i.not_asked_hit();
+            let red = i.is_red();
             let mut head = i.title.clone();
             let mut tail = Vec::new();
             if let Some(c) = i.count
