@@ -45,6 +45,9 @@ sed -E \
   -e "/macos-$ARCH.tar.gz/{n;s|sha256 \"[^\"]*\"|sha256 \"$cli_sha\"|;}" \
   -e "s|^( *version )\"[^\"]*\"|\1\"$VERSION\"|" \
   "$REPO/packaging/homebrew/wiretell.rb" > "$tapdir/Formula/wiretell.rb"
+grep -q '^  version ' "$tapdir/Formula/wiretell.rb" || sed -i '' "/^  license /i\\
+  version \"$VERSION\"
+" "$tapdir/Formula/wiretell.rb"
 
 formula_installed=1
 if ! brew install --formula "$TAP/wiretell" 2>&1 | tee "$work/install.log"; then
