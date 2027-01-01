@@ -139,8 +139,9 @@ pub fn trust() -> Result<i32> {
         "cert": cert.display().to_string(),
     }))?;
     println!("Adding the wiretell AI-apps CA to your login keychain, trusted for TLS only.");
-    println!("It can only sign for AI vendor and telemetry domains ({} names, see wiretell ca --system).", ca::SCOPE_DOMAINS.len());
-    println!("macOS asks for your password. Undo with: wiretell untrust (or wiretell undo)");
+    println!("{}", ca::trust_warning());
+    println!("It is valid for {} days; after that `wiretell open` makes a new one and reads the apps again only after you run `wiretell trust` once more.", ca::SYSTEM_CA_DAYS);
+    println!("macOS asks for your password now, and again when you untrust it.");
     let st = Command::new(SECURITY)
         .args(["add-trusted-cert", "-r", "trustRoot", "-p", "ssl", "-k"])
         .arg(login_keychain())

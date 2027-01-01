@@ -209,7 +209,8 @@ pub fn serve(port: u16, app_id: &str, app_name: &str, project: Option<PathBuf>, 
     let listener = rt
         .block_on(tokio::net::TcpListener::bind(("127.0.0.1", port)))
         .with_context(|| format!("port {port} is busy"))?;
-    let running = rt.block_on(proxy::start(listener, writer.sender()))?;
+    let kind = if mode == "system" { proxy::CaKind::System } else { proxy::CaKind::Run };
+    let running = rt.block_on(proxy::start_scoped(listener, writer.sender(), None, kind))?;
     let port = running.port;
     store::update_session_port(&conn, sid, port as i64, None)?;
     std::fs::create_dir_all(home::run_dir())?;

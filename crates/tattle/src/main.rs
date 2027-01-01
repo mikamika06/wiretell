@@ -126,8 +126,10 @@ enum Cmd {
     Ca {
         #[arg(long)]
         path: bool,
-        #[arg(long, help = "The CA that `wiretell trust` adds to the keychain: it can only sign for AI vendors' domains")]
+        #[arg(long, help = "The CA that `wiretell trust` adds to the keychain: it can only sign for a short list of AI vendor hosts")]
         system: bool,
+        #[arg(long, help = "Sign test certificates for listed and unlisted names and show which ones the OS accepts")]
+        check: bool,
     },
     #[command(about = "Where wiretell keeps its files")]
     Where,
@@ -287,7 +289,8 @@ fn real_main(cli: Cli) -> Result<i32> {
             views::print_session_summary(&conn, sid, &mut std::io::stdout())?;
             Ok(0)
         }
-        Cmd::Ca { path, system } => {
+        Cmd::Ca { check: true, .. } => ca::check(),
+        Cmd::Ca { path, system, .. } => {
             let (created, file) = if system { (ca::ensure_system()?, home::system_ca_cert()) } else { (ca::ensure()?, home::ca_cert()) };
             if path {
                 println!("{}", file.display());
@@ -297,7 +300,8 @@ fn real_main(cli: Cli) -> Result<i32> {
                     println!("SHA-256 {fp}");
                 }
                 if system {
-                    println!("can sign only for: {}", ca::SCOPE_DOMAINS.join(", "));
+                    println!("expires {}", ca::expiry_label(&file));
+                    println!("{}", ca::trust_warning());
                 }
             }
             Ok(0)
