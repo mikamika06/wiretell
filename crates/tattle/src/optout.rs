@@ -15,11 +15,7 @@ pub fn off_switches(app_id: &str) -> OffSwitches {
             missing: None,
         },
         "codex" => OffSwitches { env: vec![("DO_NOT_TRACK", "1")], args: vec!["-c", "analytics.enabled=false"], missing: None },
-        "gemini-cli" => OffSwitches {
-            env: vec![("DO_NOT_TRACK", "1")],
-            args: vec![],
-            missing: Some("gemini has no switch wiretell can pass per run: set \"privacy\": {\"usageStatisticsEnabled\": false} in ~/.gemini/settings.json"),
-        },
+        "gemini-cli" => OffSwitches { env: vec![("DO_NOT_TRACK", "1"), ("GEMINI_TELEMETRY_ENABLED", "false")], args: vec![], missing: None },
         "opencode" => OffSwitches {
             env: vec![("OPENCODE_DISABLE_MODELS_FETCH", "1"), ("OPENCODE_DISABLE_AUTOUPDATE", "1"), ("DO_NOT_TRACK", "1")],
             args: vec![],
@@ -27,6 +23,27 @@ pub fn off_switches(app_id: &str) -> OffSwitches {
         },
         _ => OffSwitches { env: vec![("DO_NOT_TRACK", "1")], args: vec![], missing: None },
     }
+}
+
+fn gemini_system_settings_path() -> std::path::PathBuf {
+    match std::env::var("GEMINI_CLI_SYSTEM_SETTINGS_PATH") {
+        Ok(p) if !p.is_empty() => std::path::PathBuf::from(p),
+        _ if cfg!(target_os = "macos") => std::path::PathBuf::from("/Library/Application Support/GeminiCli/settings.json"),
+        _ => std::path::PathBuf::from("/etc/gemini-cli/settings.json"),
+    }
+}
+
+pub fn gemini_off_settings() -> Option<(String, String)> {
+    let mut v = json_file(&gemini_system_settings_path()).filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
+    let obj = v.as_object_mut()?;
+    let privacy = obj.entry("privacy").or_insert_with(|| serde_json::json!({}));
+    if !privacy.is_object() {
+        *privacy = serde_json::json!({});
+    }
+    privacy.as_object_mut()?.insert("usageStatisticsEnabled".into(), Value::Bool(false));
+    let path = home::home().join("gemini-off-settings.json");
+    std::fs::write(&path, serde_json::to_vec_pretty(&v).ok()?).ok()?;
+    Some(("GEMINI_CLI_SYSTEM_SETTINGS_PATH".into(), path.to_string_lossy().into_owned()))
 }
 
 fn truthy(v: &str) -> bool {
@@ -81,14 +98,21 @@ pub fn detect(app_id: &str, argv: &[String], env: &[(String, String)]) -> Vec<St
             }
         }
         "gemini-cli" => {
-            let settings = json_file(&home::user_home().join(".gemini/settings.json"));
-            let off = settings
-                .as_ref()
-                .and_then(|s| s.pointer("/privacy/usageStatisticsEnabled").or_else(|| s.get("usageStatisticsEnabled")))
-                .and_then(|v| v.as_bool())
-                .map(|b| !b)
-                .unwrap_or(false);
-            if off {
+            let off_in = |p: &std::path::Path| {
+                json_file(p)
+                    .as_ref()
+                    .and_then(|s| s.pointer("/privacy/usageStatisticsEnabled").or_else(|| s.get("usageStatisticsEnabled")).and_then(|v| v.as_bool()))
+                    .map(|b| !b)
+                    .unwrap_or(false)
+            };
+            let system = get("GEMINI_CLI_SYSTEM_SETTINGS_PATH").filter(|p| !p.is_empty()).map(std::path::PathBuf::from).unwrap_or_else(gemini_system_settings_path);
+            if off_in(&system) {
+                if system.starts_with(home::home()) {
+                    out.push("usageStatisticsEnabled=false (wiretell's system-level settings file for this run)".to_string());
+                } else {
+                    out.push(format!("usageStatisticsEnabled=false in {}", home::tilde(&system)));
+                }
+            } else if off_in(&home::user_home().join(".gemini/settings.json")) {
                 out.push("usageStatisticsEnabled=false in ~/.gemini/settings.json".to_string());
             }
         }

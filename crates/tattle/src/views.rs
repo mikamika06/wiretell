@@ -73,10 +73,7 @@ pub fn asked(kind: &str) -> bool {
 }
 
 pub struct SessionRow {
-    pub id: i64,
     pub app: String,
-    pub app_id: String,
-    pub mode: String,
     pub command: Option<String>,
     pub project: Option<String>,
     pub started_at: f64,
@@ -89,10 +86,7 @@ pub fn session(conn: &Connection, id: i64) -> Result<SessionRow> {
         [id],
         |r| {
             Ok(SessionRow {
-                id: r.get(0)?,
                 app: r.get(1)?,
-                app_id: r.get(2)?,
-                mode: r.get(3)?,
                 command: r.get(4)?,
                 project: r.get(5)?,
                 started_at: r.get(6)?,
@@ -174,7 +168,6 @@ pub struct FindingAgg {
     pub kind: String,
     pub label: String,
     pub detail: String,
-    pub severity: i64,
     pub flows: i64,
     pub first_flow: i64,
     pub unasked_flows: i64,
@@ -191,7 +184,6 @@ pub fn findings_agg(conn: &Connection, sid: i64) -> Result<Vec<FindingAgg>> {
                 kind: r.get(0)?,
                 label: r.get(1)?,
                 detail: r.get(2)?,
-                severity: r.get(3)?,
                 flows: r.get(4)?,
                 first_flow: r.get(5)?,
                 unasked_flows: r.get(6)?,
@@ -344,7 +336,12 @@ pub fn print_session_summary(conn: &Connection, sid: i64, out: &mut dyn Write) -
         if tn > 0 {
             writeln!(out, "  {}", p.red(&format!("analytics were off ({}), still sent: {} ({}) to {}", switches.join(", "), plural(tn, "telemetry request", "telemetry requests"), human_bytes(tb as u64), th.unwrap_or_default())))?;
         } else {
-            writeln!(out, "  off switch held: no telemetry requests with {}", switches.join(", "))?;
+            let model_n: i64 = conn.query_row("SELECT COUNT(*) FROM flows WHERE session_id = ?1 AND kind = 'model'", [sid], |r| r.get(0)).unwrap_or(0);
+            if model_n > 0 {
+                writeln!(out, "  off switch held: no telemetry requests with {}", switches.join(", "))?;
+            } else {
+                writeln!(out, "  {}", p.dim(&format!("analytics were off ({}); no model request was made, so this run doesn't show whether the switch holds", switches.join(", "))))?;
+            }
         }
     }
     let neutral_hosts: Vec<&HostRow> = hs.iter().filter(|h| h.neutral).collect();
@@ -477,7 +474,6 @@ pub fn watch(conn: &Connection, only_findings: bool) -> Result<()> {
 
 pub struct FlowFinding {
     pub kind: String,
-    pub severity: i64,
     pub rule: String,
     pub label: String,
     pub detail: Option<String>,
@@ -489,7 +485,7 @@ pub fn flow_findings(conn: &Connection, id: i64) -> Result<Vec<FlowFinding>> {
     let mut st = conn.prepare("SELECT kind, severity, rule, label, detail, start, end FROM findings WHERE flow_id = ?1 ORDER BY start")?;
     let rows = st
         .query_map([id], |r| {
-            Ok(FlowFinding { kind: r.get(0)?, severity: r.get(1)?, rule: r.get(2)?, label: r.get(3)?, detail: r.get(4)?, start: r.get(5)?, end: r.get(6)? })
+            Ok(FlowFinding { kind: r.get(0)?, rule: r.get(2)?, label: r.get(3)?, detail: r.get(4)?, start: r.get(5)?, end: r.get(6)? })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)

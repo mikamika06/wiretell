@@ -133,6 +133,11 @@ pub fn run(o: RunOpts) -> Result<i32> {
             }
         }
         off_note = sw.missing;
+        if app_id == "gemini-cli" {
+            if let Some(kv) = optout::gemini_off_settings() {
+                extra_env.push(kv);
+            }
+        }
     }
     let switches = optout::detect(&app_id, &argv, &extra_env);
     store::set_optout(&conn, sid, &switches)?;

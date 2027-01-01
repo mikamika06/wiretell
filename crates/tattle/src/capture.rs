@@ -22,16 +22,12 @@ pub struct FlowRecord {
     pub res_headers: Vec<(String, String)>,
     pub res_body: Vec<u8>,
     pub res_wire_bytes: u64,
-    pub res_truncated: bool,
     pub kind_override: Option<&'static str>,
 }
 
 impl FlowRecord {
     pub fn req_header(&self, name: &str) -> Option<&str> {
         header(&self.req_headers, name)
-    }
-    pub fn res_header(&self, name: &str) -> Option<&str> {
-        header(&self.res_headers, name)
     }
 }
 
