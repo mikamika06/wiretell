@@ -11,30 +11,34 @@ This reads only files that are already on your disk: app caches, logs and local 
 On my Mac on 1 January 2027 (shortened):
 
 ```
-wiretell scan · read-only, no network, no certificate · 3.9 s
+wiretell scan · read-only, no network, no certificate · 4.0 s
 
-Did your AI apps send anything you didn't ask for? Yes: 5 of 9 apps sent things you didn't ask for (Claude.app, Gemini.app, Claude Code, codex CLI, opencode) · 63 key-like strings
-5 apps can do more than you asked: Claude.app (offers 79 tools on this Mac to the cloud), ChatGPT.app (diff upload switch cached on), Gemini.app (remote-control device · Drive, Calendar, Photos scopes), gemini CLI (usage statistics on by default), opencode (adds Claude Code's skill list to prompts · adds ~/AGENTS.md to prompts)
+Did your AI apps send anything you didn't ask for? Yes: 2 of 9 apps sent things you didn't ask for (Claude.app, codex CLI) · 51 keys inside what you asked for
+6 apps can do more than you asked: Claude.app (offers 79 tools on this Mac to the cloud), ChatGPT.app (diff upload switch on in flags cached on 2 Sep 2026), Gemini.app (remote-control device, 0 tools · tries to log usage to Google · Drive, Calendar, Photos scopes), Claude Code (usage events from failed sends kept on disk · analytics on by default), gemini CLI (usage statistics on by default), opencode (adds Claude Code's skill list to prompts · adds ~/AGENTS.md to prompts)
 
 Claude.app 20.12914.0
-  ● Sift fraud beacon with your account id · 4 · 1 Jan 2027
-    4 of 4 carried your account UUID; each also carries ~75 device fingerprint fields · to Sift Science (s-cdn.anthropic.com)
-  ◐ Remote device bridge offered this Mac's file tools to claude.ai · 47 · 27 Jul 2026 – 1 Jan 2027
-    connected 47 times; 79 tools incl. device_list_dir, device_stage_files, device_commit_files · to Anthropic (claude.ai)
+  ● Sift fraud beacon with your account id · 5 · 1 Jan 2027
+    5 of 5 carried your account UUID; 0 a chat title; each also carries ~75 device fingerprint fields · to Sift Science (s-cdn.anthropic.com)
+  ● The cloud asked for this Mac's device info 494 times (device name, connected folders, home folder names); it called no file, shell or computer tools · 27 Jul – 14 Dec 2026
+  ◐ Remote device bridge offered this Mac's file tools to claude.ai · 51 · 27 Jul 2026 – 1 Jan 2027
+    connected 51 times; 79 tools incl. device_list_dir, device_stage_files, device_commit_files, device_request_folder_access · to Anthropic (claude.ai)
 ChatGPT.app (Codex) 26.1218.102019
-  ◐ Code-diff upload switch was on in the app's cached flags (Statsig gate 586515394) · 2 Sep 2026
-    … · live value recorded by wiretell on 1 Jan 2027: off
+  ◐ Code-diff upload switch was on in flags cached on 2 Sep 2026 (live value on 1 Jan 2027: off) · 2 Sep 2026
   checked, nothing found: Code diffs staged or sent for upload
+Gemini.app 1.159.5.1849
+  ◐ Registered this Mac as a remote-control device 3,906 times, with 0 tools and 0 folders · 22 Dec 2026 – 1 Jan 2027
+  ◐ Usage logging to Google (Clearcut): 25 upload attempts, all failed · 23 Dec 2026 – 1 Jan 2027
 Claude Code 2.1.358
-  ● Read 3 secret-looking files and sent the contents to Anthropic
-  ● 1,756 usage events for Anthropic kept on disk after a failed send (retried later) · 8 Dec – 26 Dec 2026
-  ○ Prompts, code and files sent to the model (what you asked for) · 180,282
-gemini CLI 0.42.0
-  ◐ Usage statistics: on (default)
-  checked, nothing found: Key-like strings in saved chats
+  ● 29 keys went to Anthropic inside what you asked for
+  ◐ 1,756 usage events for Anthropic in failed-send files on disk · 8 Dec – 26 Dec 2026
+  ◐ Analytics: on (default)
+  ○ Prompts, code and files sent to the model (what you asked for) · 180,872 · 6 Sep 2026 – 1 Jan 2027
+codex CLI
+  ● 12 analytics posts to OpenAI logged by codex · 1 Jan 2027
+  ○ Analytics: on (default)
 ```
 
-The model request is what you asked for. It carries your prompt and the files the agent read, because that is how these tools work. wiretell shows it in grey. What the app sends on its own is red (●): analytics, telemetry, third-party hosts, device IDs. What an app can do or has access to, with nothing seen sent, is amber (◐): tools it offers the cloud on your Mac, a remote-control registration, Google scopes, an analytics setting that is on. Amber never turns the answer into a Yes. Loading its settings and checking for updates stays plain. Secrets are red wherever they appear.
+The model request is what you asked for. It carries your prompt and the files the agent read, because that is how these tools work. wiretell shows it in grey (○). What the app sends on its own, or what the cloud runs on your Mac, is red (●): analytics, telemetry, third-party hosts, device IDs, a tool the cloud called. What an app can do or has access to, with nothing seen sent, is amber (◐): tools it offers the cloud on your Mac, a remote-control registration, Google scopes, an analytics setting that is on, usage events that failed to send. Only red makes the answer a Yes. Keys inside what you asked for are red too, but they are counted on their own after the answer ("51 keys inside what you asked for") and never make it a Yes; strings that only look like keys are grey and not counted. Loading its settings and checking for updates stays plain.
 
 ## Why I made this
 
@@ -56,7 +60,7 @@ When the agent exits you get one screen: requests you asked for (grey), requests
 To read HTTPS, wiretell has to sit between the app and the server. Two cases:
 
 - **Terminal agents** (`wiretell run`): the certificate is given only to the process you start, through environment variables. Nothing is added to your system.
-- **Desktop apps** (`wiretell open`): native apps only accept certificates from your Keychain, so `wiretell trust` adds one there, after your password. This certificate has an X.509 name constraint: it can sign only for the AI vendors' domains (anthropic.com, claude.ai, openai.com, chatgpt.com, google.com, googleapis.com and their analytics hosts; `wiretell ca --system` prints the list). It cannot sign a certificate for your bank. Traffic to other domains passes through untouched and unread.
+- **Desktop apps** (`wiretell open`): native apps only accept certificates from your Keychain, so `wiretell trust` adds one there, after your password. This certificate has X.509 name constraints: it can sign only for 12 AI-vendor hosts and their subdomains (claude.ai, api.anthropic.com, chatgpt.com, api.openai.com, gemini.google.com and seven more; `wiretell ca --system` prints the list), never for an IP address, and it expires after 14 days. It cannot sign a certificate for your bank, your mail or google.com. `wiretell ca --check` signs test certificates for listed and unlisted names and shows which ones your Mac accepts. Traffic to other hosts passes through untouched and unread. After 14 days `wiretell open` makes a new certificate and shows host names only until you run `wiretell trust` again.
 
 The keys stay in `~/.wiretell/ca/`, readable only by you. `wiretell undo` removes the certificate and its trust, stops every capture and restores your proxy settings.
 
@@ -91,12 +95,12 @@ Tested on one Mac (macOS 27.2, arm64) on 1 January 2027. Same columns for every 
 
 ## Install
 
-    brew install --cask wiretell     # the menu-bar app and the CLI (macOS 14+, arm64 and x86_64)
-    brew install wiretell            # CLI only
+    brew install --cask mikamika06/tap/wiretell    # the menu-bar app and the CLI (macOS 14+, arm64 and x86_64)
+    brew install mikamika06/tap/wiretell           # CLI only (macOS, Linux)
 
-The app is not notarized yet. If macOS refuses to open it: `xattr -dr com.apple.quarantine /Applications/Wiretell.app`.
+Install one of the two, not both: they provide the same `wiretell` command. The app is not notarized yet. If macOS refuses to open it: `xattr -dr com.apple.quarantine /Applications/Wiretell.app`.
 
-Linux (x86_64, arm64): download the tarball from Releases; `wiretell run` and `wiretell scan` work there, `wiretell open` is macOS only.
+Without Homebrew: download the tarball for your system from Releases (macOS arm64 and x86_64, Linux x86_64 and aarch64) and check it against `SHA256SUMS`, or build from source with `cargo install --locked --git https://github.com/mikamika06/wiretell wiretell`. On Linux `wiretell run` and `wiretell scan` work; `wiretell open` is macOS only.
 
 ## Numbers
 
