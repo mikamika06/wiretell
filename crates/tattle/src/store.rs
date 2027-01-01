@@ -1,5 +1,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
+use crate::home;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 pub const SCHEMA: &str = r#"
@@ -89,8 +91,14 @@ INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1');
 "#;
 
 pub fn open(path: &Path) -> Result<Connection> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        home::private_dir(dir)?;
+    }
+    std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path)?;
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        home::set_mode(Path::new(&file), 0o600);
     }
     let conn = Connection::open(path)?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
@@ -181,4 +189,53 @@ pub fn last_session_id(conn: &Connection) -> Result<Option<i64>> {
         .query_row("SELECT MAX(id) FROM sessions", [], |r| r.get::<_, Option<i64>>(0))
         .optional()?
         .flatten())
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    fn mode(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    fn chmod(p: &Path, m: u32) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    }
+
+    #[test]
+    fn data_dir_and_database_are_private() {
+        let root = std::env::temp_dir().join(format!("wiretell-perms-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let dir = root.join("home");
+        let db = dir.join("flows.db");
+        let wal = dir.join("flows.db-wal");
+        let shm = dir.join("flows.db-shm");
+
+        let first = super::open(&db).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        for f in [&db, &wal, &shm] {
+            assert_eq!(mode(f), 0o600, "{}", f.display());
+        }
+
+        chmod(&dir, 0o755);
+        for f in [&db, &wal, &shm] {
+            chmod(f, 0o644);
+        }
+        let second = super::open(&db).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        for f in [&db, &wal, &shm] {
+            assert_eq!(mode(f), 0o600, "{}", f.display());
+        }
+
+        drop((first, second));
+    }
 }

@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 pub fn home() -> PathBuf {
     for k in ["WIRETELL_HOME", "TATTLE_HOME"] {
@@ -9,6 +11,24 @@ pub fn home() -> PathBuf {
         }
     }
     user_home().join(".wiretell")
+}
+
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    set_mode(dir, 0o700);
+    Ok(())
+}
+
+pub fn set_mode(path: &Path, mode: u32) {
+    if let Ok(meta) = fs::metadata(path) {
+        if meta.permissions().mode() & 0o777 != mode {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        }
+    }
+}
+
+pub fn ensure() -> std::io::Result<()> {
+    private_dir(&home())
 }
 
 pub fn user_home() -> PathBuf {

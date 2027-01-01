@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 fn lock_file() -> Result<fs::File> {
-    fs::create_dir_all(home::home())?;
+    home::ensure()?;
     let f = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(home::home().join("state.lock"))?;
     unsafe {
         libc::flock(f.as_raw_fd(), libc::LOCK_EX);

@@ -68,37 +68,225 @@ enum MenuBarIcon {
     }
 }
 
-struct MenuBarLabel: View {
-    let alert: Bool
-
-    var body: some View {
-        Image(nsImage: MenuBarIcon.image(alert: alert))
-    }
-}
-
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if Bundle.main.object(forInfoDictionaryKey: "LSUIElement") == nil {
-            NSApp.setActivationPolicy(.accessory)
-        }
         MainActor.assumeIsolated {
+            if Bundle.main.object(forInfoDictionaryKey: "LSUIElement") == nil {
+                NSApp.setActivationPolicy(.accessory)
+            }
+            NSApp.mainMenu = MainMenu.make()
+            StatusController.shared = StatusController(store: Store.shared)
             Store.shared.start()
         }
     }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainActor.assumeIsolated {
+            if MainWindowController.current?.window.isVisible != true {
+                StatusController.shared?.open()
+            }
+        }
+        return false
+    }
 }
 
-struct WiretellApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var store: Store = Store.shared
+@MainActor enum Background {
+    static let on = ProcessInfo.processInfo.environment["WIRETELL_BACKGROUND"] == "1"
 
-    var body: some Scene {
-        MenuBarExtra {
-            PanelView()
-                .environment(store)
-        } label: {
-            MenuBarLabel(alert: store.alert)
+    static func activate() {
+        if !on { NSApp.activate(ignoringOtherApps: true) }
+    }
+}
+
+@MainActor enum MainMenu {
+    static func make() -> NSMenu {
+        let main = NSMenu()
+        func sub(_ title: String, _ items: [NSMenuItem]) {
+            let holder = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let menu = NSMenu(title: title)
+            items.forEach(menu.addItem)
+            holder.submenu = menu
+            main.addItem(holder)
         }
-        .menuBarExtraStyle(.window)
+        func item(_ title: String, _ action: Selector?, _ key: String, _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            i.keyEquivalentModifierMask = mods
+            return i
+        }
+        sub("Wiretell", [
+            item("Hide Wiretell", #selector(NSApplication.hide(_:)), "h"),
+            .separator(),
+            item("Quit Wiretell", #selector(NSApplication.terminate(_:)), "q"),
+        ])
+        sub("Edit", [
+            item("Undo", Selector(("undo:")), "z"),
+            item("Redo", Selector(("redo:")), "z", [.command, .shift]),
+            .separator(),
+            item("Cut", #selector(NSText.cut(_:)), "x"),
+            item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Paste", #selector(NSText.paste(_:)), "v"),
+            item("Select All", #selector(NSText.selectAll(_:)), "a"),
+            .separator(),
+            item("Find", #selector(NSResponder.performTextFinderAction(_:)), "f"),
+        ])
+        sub("Window", [
+            item("Close", #selector(NSWindow.performClose(_:)), "w"),
+            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+        ])
+        return main
+    }
+}
+
+final class StatusPanel: NSPanel {
+    var onCancel: (() -> Void)?
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
+}
+
+@MainActor final class StatusController: NSObject, NSWindowDelegate {
+    static var shared: StatusController?
+
+    let store: Store
+    let item: NSStatusItem
+    private var panel: StatusPanel?
+    private var monitors: [Any] = []
+    private var shownAlert: Bool?
+
+    init(store: Store) {
+        self.store = store
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        super.init()
+        if let b = item.button {
+            b.target = self
+            b.action = #selector(toggle)
+            b.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        }
+        trackAlert()
+    }
+
+    private func trackAlert() {
+        let alert = withObservationTracking { store.alert } onChange: { [weak self] in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.trackAlert() }
+            }
+        }
+        guard alert != shownAlert else { return }
+        shownAlert = alert
+        let img = MenuBarIcon.image(alert: alert)
+        item.button?.image = img
+        item.button?.setAccessibilityLabel(img.accessibilityDescription ?? "Wiretell")
+    }
+
+    var isOpen: Bool { panel != nil }
+    var panelView: NSView? { panel?.contentView }
+
+    @objc func toggle() {
+        if panel != nil { close() } else { open() }
+    }
+
+    func open() {
+        guard panel == nil, let button = item.button, let bw = button.window else { return }
+        let size = NSSize(width: 380, height: 520)
+        let p = StatusPanel(contentRect: NSRect(origin: .zero, size: size),
+                            styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+                            backing: .buffered, defer: false)
+        p.isFloatingPanel = !Background.on
+        p.level = Background.on ? .normal : .popUpMenu
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.isReleasedWhenClosed = false
+        p.hidesOnDeactivate = false
+        p.collectionBehavior = Background.on ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            : [.transient, .moveToActiveSpace, .ignoresCycle, .fullScreenAuxiliary]
+        p.title = "Wiretell"
+        p.setAccessibilityTitle("Wiretell")
+        p.onCancel = { [weak self] in self?.close() }
+        p.delegate = self
+        let effect = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+        effect.material = .popover
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = 12
+        effect.layer?.cornerCurve = .continuous
+        effect.layer?.masksToBounds = true
+        let host = NSHostingView(rootView: PanelView().environment(store))
+        host.frame = effect.bounds
+        host.autoresizingMask = [.width, .height]
+        effect.addSubview(host)
+        p.contentView = effect
+        let anchor = bw.convertToScreen(button.convert(button.bounds, to: nil))
+        let screen = bw.screen ?? NSScreen.main
+        var x = anchor.midX - size.width / 2
+        var top = anchor.minY - 5
+        if let s = screen {
+            let vf = s.visibleFrame
+            let hidden = !s.frame.intersects(anchor) || s.auxiliaryTopLeftArea.map { l in
+                s.auxiliaryTopRightArea.map { r in anchor.maxX > l.maxX && anchor.minX < r.minX } ?? false
+            } ?? false
+            if hidden {
+                x = vf.maxX - size.width - 8
+                top = vf.maxY - 5
+            }
+            x = min(max(x, vf.minX + 6), vf.maxX - size.width - 6)
+        }
+        p.setFrameTopLeftPoint(NSPoint(x: x.rounded(), y: top))
+        panel = p
+        button.highlight(true)
+        if Background.on {
+            p.orderBack(nil)
+        } else {
+            p.makeKeyAndOrderFront(nil)
+        }
+        guard !Background.on else { return }
+        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.close() }
+        }) { monitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] e in
+            let w = e.window
+            MainActor.assumeIsolated {
+                guard let self, self.panel != nil, let w else { return }
+                if w is StatusPanel || w === self.item.button?.window || w.level >= .popUpMenu { return }
+                self.close()
+            }
+            return e
+        }) { monitors.append(m) }
+    }
+
+    func close() {
+        monitors.forEach(NSEvent.removeMonitor)
+        monitors = []
+        item.button?.highlight(false)
+        guard let p = panel else { return }
+        panel = nil
+        store.confirmingUndo = false
+        store.choosingWatch = false
+        p.delegate = nil
+        p.orderOut(nil)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                p.contentView = nil
+                if let reader = Store.shared?.reader {
+                    reader.queue.async { reader.releaseMemory() }
+                }
+            }
+        }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        guard let p = panel, notification.object as? NSWindow === p else { return }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard let p = self.panel, !p.isKeyWindow else { return }
+                if NSApp.modalWindow != nil || NSApp.windows.contains(where: { $0 is NSPanel && $0 !== p && $0.isVisible && $0.level >= .popUpMenu }) { return }
+                self.close()
+            }
+        }
     }
 }
 
@@ -147,9 +335,15 @@ final class OffscreenWindow: NSWindow {
         let c = current ?? MainWindowController(store: store)
         current = c
         if let focus { store.focus(focus) }
+        StatusController.shared?.close()
         NSApp.setActivationPolicy(.regular)
-        c.window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if Background.on {
+            c.window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            c.window.orderBack(nil)
+        } else {
+            c.window.makeKeyAndOrderFront(nil)
+        }
+        Background.activate()
     }
 
     func windowWillClose(_ notification: Notification) {

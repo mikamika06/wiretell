@@ -71,6 +71,9 @@ import Observation
         }
         r.sort(using: sortOrder)
         visible = r
+        if let sel = selection, loaded, !r.contains(where: { $0.id == sel }) {
+            selection = nil
+        }
     }
 
     func apply(_ focus: FocusRequest) {

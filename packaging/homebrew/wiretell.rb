@@ -5,8 +5,14 @@ class Wiretell < Formula
   license "MIT"
 
   on_macos do
-    url "https://github.com/mikamika06/wiretell/releases/download/v0.1.0/wiretell-0.1.0-macos-universal.tar.gz"
-    sha256 "8f491dc582dcab3c7aeb2f4e11db4e31e7b2866549a344a3a7c3017341420b6b"
+    on_arm do
+      url "https://github.com/mikamika06/wiretell/releases/download/v0.1.0/wiretell-0.1.0-macos-universal.tar.gz"
+      sha256 "8f491dc582dcab3c7aeb2f4e11db4e31e7b2866549a344a3a7c3017341420b6b"
+    end
+    on_intel do
+      url "https://github.com/mikamika06/wiretell/releases/download/v0.1.0/wiretell-0.1.0-macos-universal.tar.gz"
+      sha256 "8f491dc582dcab3c7aeb2f4e11db4e31e7b2866549a344a3a7c3017341420b6b"
+    end
   end
 
   on_linux do

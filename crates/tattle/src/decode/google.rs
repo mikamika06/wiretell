@@ -34,7 +34,7 @@ pub fn label(host: &str, path: &str) -> Option<Label> {
         }
     }
     if h == "www.google.com" && p.starts_with("/async/folae") {
-        return lab("other", "Chrome AI Mode check");
+        return lab("other", "Chromium's own request");
     }
     if h.starts_with("speechs3proto2-pa.") {
         return lab("model", "Gemini voice");
@@ -102,8 +102,8 @@ fn folae(inp: &Input) -> Decoded {
     let q = super::query_of(inp.path);
     let pairs = super::render::query_pairs(q);
     let get = |k: &str| pairs.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone());
-    let mut out = String::from("Chrome asks google.com whether AI Mode (udm=50) is on for this browser and gets the AI Mode box setup back: tools such as Create images and Canvas, and the model picker.\n");
-    let mut parts = vec!["Chrome AI Mode check".to_string()];
+    let mut out = String::from("Chromium's own request, not the app's: Chromium asks google.com whether AI Mode (udm=50) is on for this browser and gets the AI Mode box setup back: tools such as Create images and Canvas, and the model picker.\n");
+    let mut parts = vec!["Chromium's own request: AI Mode check".to_string()];
     for (k, name) in [("client_locale", "locale"), ("client_country", "country")] {
         if let Some(v) = get(k) {
             out.push_str(&format!("{name}: {v}\n"));
@@ -113,7 +113,7 @@ fn folae(inp: &Input) -> Decoded {
     if super::header(inp, "cookie").is_some() {
         parts.push("with Google cookies".into());
     }
-    Decoded::new("google", "other", "Chrome AI Mode check", Some(parts.join(" · ")), out)
+    Decoded::new("google", "other", "Chromium's own request", Some(parts.join(" · ")), out)
 }
 
 fn is_router(req: &Value) -> bool {

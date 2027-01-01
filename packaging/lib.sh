@@ -1,8 +1,8 @@
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DIST="$REPO/dist"
+REPO="${WIRETELL_SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+DIST="${WIRETELL_DIST:-$REPO/dist}"
 LOCK="${TATTLE_BUILD_LOCK:-$HOME/rattle-work/tattle/.mac-build.lock}"
 TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$REPO/rust-toolchain.toml")"
-export CARGO_TARGET_DIR="$REPO/target"
+export CARGO_TARGET_DIR="${WIRETELL_TARGET:-$REPO/target}"
 
 die() { echo "error: $*" >&2; exit 1; }
 

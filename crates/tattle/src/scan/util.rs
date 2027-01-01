@@ -1,4 +1,4 @@
-use super::Ctx;
+use super::{Ctx, Item};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -164,12 +164,80 @@ pub struct Hit {
     pub severity: u8,
     pub count: u64,
     pub sources: BTreeSet<usize>,
+    pub strong: bool,
 }
 
-pub const OWN_TEST_MARKERS: &[&str] = &["T4ttl3Demo", "TattleDemo", "WiretellDemo", "EXAMPLE", "FAKE"];
+pub const DEMO_KEYS: &[&str] = &[
+    "sk-proj-T4ttl3DemoKeyN0tRealQ8mZx2Lw9Vb7Kc1Rt5Yh3Nj6Pd0Sa4Fg8Hk2Jl",
+    "sk_test_51TattleDemoFakeKey0000000000000000000000000000Zq",
+    "hunter2-demo-pass",
+    "sk-test-FAKETATTLECANARYenv0000000000000000000000",
+    "sk-ant-test-FAKETATTLECANARYenv11111111111111",
+    "FAKE_TATTLE_DB_PASSWORD",
+    "ghp_FAKETATTLECANARYdiff000000000000000000",
+];
 
-pub fn own_test_value(v: &str) -> bool {
-    OWN_TEST_MARKERS.iter().any(|m| v.contains(m))
+pub const DEMO_PREFIXES: &[&str] = &["sk-proj-FAKEdemo", "ghp_FAKEdemo", "sk_test_FAKEdemo", "FAKEpw-"];
+
+pub fn demo_key(v: &str) -> bool {
+    DEMO_KEYS.iter().any(|k| *k == v || (v.len() >= 20 && k.starts_with(v))) || DEMO_PREFIXES.iter().any(|p| v.starts_with(p))
+}
+
+pub fn example_key(v: &str) -> bool {
+    v.contains("EXAMPLE")
+}
+
+fn strong_name(name: &str) -> bool {
+    let n: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    ["password", "passwd", "apikey", "secret"].iter().any(|w| n.contains(w))
+}
+
+fn field_name(label: &str) -> &str {
+    label.split('`').nth(1).unwrap_or(label)
+}
+
+fn window(text: &str, start: usize, back: usize) -> &str {
+    let mut a = start.saturating_sub(back);
+    while a > 0 && !text.is_char_boundary(a) {
+        a -= 1;
+    }
+    text.get(a..start).unwrap_or("")
+}
+
+fn gemini_call(text: &str, start: usize) -> bool {
+    let w = window(text, start, 600);
+    ["generativelanguage.googleapis.com", "aiplatform.googleapis.com", "x-goog-api-key", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"]
+        .iter()
+        .any(|m| w.contains(m))
+}
+
+const TEST_CONST_WORDS: &[&str] = &[
+    "const ", "static ", "let ", "var ", "r#\"", "= r\"", "\"\"\"", "'''", "test", "fixture", "mock", "sample", "example", "dummy", "fake",
+];
+
+fn test_const(text: &str, start: usize) -> bool {
+    let before = text.get(..start).unwrap_or("");
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let mut ctx = before[line_start..].to_string();
+    let bare = ctx.trim().trim_matches(|c: char| c.is_ascii_digit() || c.is_whitespace() || "\"'`#r\u{2192}(".contains(c)).is_empty();
+    if bare && line_start > 0 {
+        let prev = &before[..line_start - 1];
+        let prev_start = prev.rfind('\n').map_or(0, |i| i + 1);
+        ctx = format!("{}\n{ctx}", &prev[prev_start..]);
+    }
+    let l = ctx.to_ascii_lowercase();
+    TEST_CONST_WORDS.iter().any(|w| l.contains(w))
+}
+
+pub fn counted(rule: &str, label: &str, value: &str, text: &str, start: usize) -> bool {
+    match rule {
+        "jwt" | "bearer-token" | "stripe-test-key" | "stripe-publishable-key" => false,
+        "google-api-key" => gemini_call(text, start),
+        "private-key" | "gcp-service-account-key" => !test_const(text, start),
+        "url-password" | "basic-auth" | "connection-string-password" | "aws-secret-access-key" | "azure-storage-key" => true,
+        r if r.starts_with("generic-") => strong_name(field_name(label)),
+        r => wiretell_detect::prefixed_rule(r, value) || strong_name(r),
+    }
 }
 
 #[derive(Default)]
@@ -177,28 +245,35 @@ pub struct Secrets {
     pub hits: HashMap<u64, Hit>,
     pub texts_with: u64,
     pub own: HashSet<u64>,
+    pub example: HashSet<u64>,
 }
 
 impl Secrets {
     pub fn scan(&mut self, text: &str, source: usize) {
         let found = wiretell_detect::scan_secrets(text);
-        let mut counted = false;
+        let mut counted_text = false;
         for f in found {
             let value = match (f.start, f.end) {
                 (Some(a), Some(b)) => text.get(a..b).unwrap_or(&f.detail),
                 _ => &f.detail,
             };
             let h = fxhash(value.as_bytes());
-            if own_test_value(value) {
+            if demo_key(value) {
                 self.own.insert(h);
                 continue;
             }
-            if !counted {
-                self.texts_with += 1;
-                counted = true;
+            if example_key(value) {
+                self.example.insert(h);
+                continue;
             }
-            let hit = self.hits.entry(h).or_insert_with(|| Hit { label: f.label.clone(), severity: f.severity, count: 0, sources: BTreeSet::new() });
+            let strong = counted(&f.rule, &f.label, value, text, f.start.unwrap_or(0));
+            if strong && !counted_text {
+                self.texts_with += 1;
+                counted_text = true;
+            }
+            let hit = self.hits.entry(h).or_insert_with(|| Hit { label: f.label.clone(), severity: f.severity, count: 0, sources: BTreeSet::new(), strong: false });
             hit.count += 1;
+            hit.strong |= strong;
             hit.sources.insert(source);
         }
     }
@@ -206,36 +281,50 @@ impl Secrets {
     pub fn merge(&mut self, other: Secrets, remap: &dyn Fn(usize) -> usize) {
         self.texts_with += other.texts_with;
         self.own.extend(other.own);
+        self.example.extend(other.example);
         for (h, o) in other.hits {
-            let hit = self.hits.entry(h).or_insert_with(|| Hit { label: o.label.clone(), severity: o.severity, count: 0, sources: BTreeSet::new() });
+            let hit = self.hits.entry(h).or_insert_with(|| Hit { label: o.label.clone(), severity: o.severity, count: 0, sources: BTreeSet::new(), strong: false });
             hit.count += o.count;
+            hit.strong |= o.strong;
             hit.sources.extend(o.sources.into_iter().map(remap));
         }
     }
 
-    pub fn unique(&self) -> u64 {
-        self.hits.len() as u64
+    pub fn strong(&self) -> u64 {
+        self.hits.values().filter(|h| h.strong).count() as u64
+    }
+
+    pub fn possible(&self) -> u64 {
+        self.hits.values().filter(|h| !h.strong).count() as u64
     }
 
     pub fn max_severity(&self) -> u8 {
-        self.hits.values().map(|h| h.severity).max().unwrap_or(0)
+        self.hits.values().filter(|h| h.strong).map(|h| h.severity).max().unwrap_or(0)
     }
 
-    pub fn own_note(&self) -> Option<String> {
-        (!self.own.is_empty()).then(|| format!("{} of wiretell's own test keys left out", num(self.own.len() as u64)))
-    }
-
-    pub fn with_own(&self, detail: String) -> String {
-        match self.own_note() {
-            Some(n) if detail.is_empty() => n,
-            Some(n) => format!("{detail}; {n}"),
-            None => detail,
+    pub fn notes(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if !self.own.is_empty() {
+            v.push(format!("left out {} of wiretell's demo keys", num(self.own.len() as u64)));
         }
+        if !self.example.is_empty() {
+            v.push(format!("left out {} (AWS docs style)", plural(self.example.len() as u64, "example key", "example keys")));
+        }
+        v
     }
 
-    pub fn labels(&self) -> String {
+    pub fn with_notes(&self, detail: String) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if !detail.is_empty() {
+            parts.push(detail);
+        }
+        parts.extend(self.notes());
+        parts.join("; ")
+    }
+
+    pub fn labels(&self, strong: bool) -> String {
         let mut by: HashMap<&str, u64> = HashMap::new();
-        for h in self.hits.values() {
+        for h in self.hits.values().filter(|h| h.strong == strong) {
             let l = h.label.as_str();
             let short = l.strip_prefix("value of an ").or_else(|| l.strip_prefix("value of a ")).unwrap_or(l);
             *by.entry(short).or_default() += 1;
@@ -250,8 +339,124 @@ impl Secrets {
     }
 
     pub fn sources(&self) -> BTreeSet<usize> {
-        self.hits.values().flat_map(|h| h.sources.iter().copied()).collect()
+        self.hits.values().filter(|h| h.strong).flat_map(|h| h.sources.iter().copied()).collect()
     }
+
+    pub fn rows(&self, app: &'static str, vendor: &str, to: &str, place: String, none: String, evidence: String) -> Vec<Item> {
+        let mut out = Vec::new();
+        let strong = self.strong();
+        if strong > 0 {
+            out.push(
+                Item::new(app, "secret", format!("{} went to {vendor} inside what you asked for", plural(strong, "key", "keys")))
+                    .asked()
+                    .found(self.max_severity().max(2))
+                    .count(strong)
+                    .detail(self.with_notes(format!("{}; {place}", self.labels(true))))
+                    .to(to)
+                    .from(evidence.clone()),
+            );
+        } else {
+            out.push(Item::new(app, "secret", "Keys inside what you asked for").detail(self.with_notes(none)));
+        }
+        let possible = self.possible();
+        if possible > 0 {
+            out.push(
+                Item::new(app, "secret", format!("{} that may not be keys (not counted)", plural(possible, "other key-like string", "other key-like strings")))
+                    .asked()
+                    .found(0)
+                    .count(possible)
+                    .detail(format!("{}; counted are only vendor-prefixed keys, private keys, passwords, API keys and secrets", self.labels(false)))
+                    .to(to)
+                    .from(evidence),
+            );
+        }
+        out
+    }
+}
+
+pub const WATCHED_ENV: &[&str] = &[
+    "DISABLE_TELEMETRY",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CODEX_HOME",
+    "GEMINI_CLI_SYSTEM_SETTINGS_PATH",
+    "GEMINI_CLI_SYSTEM_DEFAULTS_PATH",
+];
+
+pub const SHELL_FILES: &[&str] = &[".zshenv", ".zprofile", ".zshrc", ".bash_profile", ".bashrc", ".profile", ".config/fish/config.fish"];
+
+pub fn truthy(v: &str) -> bool {
+    let v = v.trim().trim_end_matches(';').trim_matches(|c| c == '"' || c == '\'').to_ascii_lowercase();
+    matches!(v.as_str(), "1" | "true" | "yes" | "on")
+}
+
+fn shell_assignments(line: &str) -> Vec<(String, Option<String>)> {
+    let line = line.split(" #").next().unwrap_or("").trim();
+    if line.starts_with('#') {
+        return Vec::new();
+    }
+    let mut words = line.split_whitespace();
+    match words.next() {
+        Some("export" | "typeset" | "declare") => words
+            .filter(|w| !w.starts_with('-'))
+            .filter_map(|w| w.split_once('='))
+            .map(|(k, v)| (k.to_string(), Some(v.to_string())))
+            .collect(),
+        Some("unset") => words.map(|w| (w.trim_end_matches(';').to_string(), None)).collect(),
+        Some("set") => {
+            let rest: Vec<&str> = words.collect();
+            if !rest.iter().any(|w| w.starts_with('-') && w.contains('x')) {
+                return Vec::new();
+            }
+            let pos: Vec<&str> = rest.into_iter().filter(|w| !w.starts_with('-')).collect();
+            match pos.as_slice() {
+                [k, v, ..] => vec![(k.to_string(), Some(v.to_string()))],
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub fn env_switch(ctx: &Ctx, names: &[&str]) -> (Vec<String>, Vec<PathBuf>) {
+    let mut places = Vec::new();
+    let mut checked = Vec::new();
+    for n in names {
+        if let Some(v) = ctx.var(n).filter(|v| truthy(v)) {
+            places.push(format!("{n}={v} in the current environment"));
+        }
+    }
+    for rel in SHELL_FILES {
+        let p = ctx.p(rel);
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        checked.push(p.clone());
+        let mut last: HashMap<String, (Option<String>, usize)> = HashMap::new();
+        for (i, line) in text.lines().enumerate() {
+            for (k, v) in shell_assignments(line) {
+                if names.contains(&k.as_str()) {
+                    last.insert(k, (v.filter(|v| truthy(v)), i + 1));
+                }
+            }
+        }
+        for n in names {
+            if let Some((Some(v), line)) = last.get(*n) {
+                places.push(format!("export {n}={} in {} line {line}", v.trim_end_matches(';'), ctx.tilde(&p)));
+            }
+        }
+    }
+    (places, checked)
+}
+
+pub fn json_env_switch(ctx: &Ctx, path: &Path, names: &[&str]) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let env = v.get("env")?;
+    let on = |x: &serde_json::Value| match x {
+        serde_json::Value::String(s) => truthy(s),
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(n) => n.as_i64() == Some(1),
+        _ => false,
+    };
+    names.iter().find(|n| env.get(**n).is_some_and(on)).map(|n| format!("{n} in the env block of {}", ctx.tilde(path)))
 }
 
 pub fn evidence(ctx: &Ctx, paths: &[PathBuf], max: usize) -> String {
@@ -431,16 +636,20 @@ mod tests {
         assert_eq!(plist_string(&b, "Other"), None);
         let xml = b"<plist><dict><key>CFBundleName</key><string>X</string><key>CFBundleShortVersionString</key>\n<string>20.1.0</string></dict></plist>";
         assert_eq!(plist_string(xml, "CFBundleShortVersionString").as_deref(), Some("20.1.0"));
-        assert!(own_test_value("sk_test_51TattleDemoFakeKey00"));
-        assert!(own_test_value("AKIAIOSFODNN7EXAMPLE"));
-        assert!(!own_test_value("AKIAQ7ZP3MX2KD9WLT4B"));
+        assert!(demo_key("sk_test_51TattleDemoFakeKey0000000000000000000000000000Zq"));
+        assert!(demo_key("sk_test_51TattleDemoFakeKey00"));
+        assert!(!demo_key("sk_test_51Tat"));
+        assert!(!demo_key("AKIAIOSFODNN7EXAMPLE"));
+        assert!(example_key("AKIAIOSFODNN7EXAMPLE"));
         let mut sec = Secrets::default();
-        for (h, l) in [(1u64, "value of a `password` field"), (2, "value of a `password` field"), (3, "value of an `instance_api_key` field"), (4, "AWS access key ID")] {
-            sec.hits.insert(h, Hit { label: l.to_string(), severity: 2, count: 1, sources: BTreeSet::new() });
+        for (h, l) in [(1u64, "value of a `password` field"), (2, "value of a `password` field"), (3, "value of an `instance_api_key` field"), (4, "AWS access key ID"), (5, "JSON Web Token")] {
+            sec.hits.insert(h, Hit { label: l.to_string(), severity: 2, count: 1, sources: BTreeSet::new(), strong: h != 5 });
         }
-        assert_eq!(sec.labels(), "`password` field ×2, AWS access key ID, `instance_api_key` field");
+        assert_eq!(sec.labels(true), "`password` field ×2, AWS access key ID, `instance_api_key` field");
+        assert_eq!(sec.labels(false), "JSON Web Token");
         sec.own.insert(9);
-        assert_eq!(sec.with_own("x".to_string()), "x; 1 of wiretell's own test keys left out");
+        sec.example.insert(8);
+        assert_eq!(sec.with_notes("x".to_string()), "x; left out 1 of wiretell's demo keys; left out 1 example key (AWS docs style)");
     }
 
     #[test]

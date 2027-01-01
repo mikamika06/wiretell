@@ -93,12 +93,18 @@ fn gate(ctx: &Ctx, base: &Path) -> Item {
     let dir = base.join("Default/Local Storage/leveldb");
     let title = format!("Code-diff upload switch (Statsig gate {DIFF_GATE})");
     let entries = leveldb::read_dir(&dir);
-    let live = match live_gate(ctx, DIFF_GATE) {
+    let live = live_gate(ctx, DIFF_GATE);
+    let note = match live {
         Some((ts, v)) => format!(" · live value recorded by wiretell on {}: {}", util::fmt_range(Some(ts), None), if v { "on" } else { "off" }),
         None => " · run `wiretell open ChatGPT` to see today's value".to_string(),
     };
     let mut item = gate_row(ctx, &dir, &title, &entries);
-    item.detail = Some(format!("{}{live}", item.detail.unwrap_or_default()));
+    item.detail = Some(format!("{}{note}", item.detail.unwrap_or_default()));
+    if item.found
+        && let Some((ts, v)) = live
+    {
+        item.title = format!("{} (live value on {}: {})", item.title, util::fmt_range(Some(ts), None), if v { "on" } else { "off" });
+    }
     item
 }
 
@@ -107,14 +113,14 @@ fn gate_row(ctx: &Ctx, dir: &Path, title: &str, entries: &[(Vec<u8>, Vec<u8>)]) 
     let title = title.to_string();
     match statsig_gate(entries, DIFF_GATE) {
         Some(Gate { value: Some(true), received, rule }) => {
-            let when = received.map(|r| format!("cached {}", util::fmt_range(Some(r), None))).unwrap_or_else(|| "cached".to_string());
+            let when = received.map(|r| format!(" cached on {}", util::fmt_range(Some(r), None))).unwrap_or_default();
             let rule = rule.map(|r| format!(", rule \"{r}\"")).unwrap_or_default();
-            Item::new(APP, "flag", format!("Code-diff upload switch was on in the app's cached flags (Statsig gate {DIFF_GATE})"))
+            Item::new(APP, "flag", format!("Code-diff upload switch was on in flags{}", if when.is_empty() { " the app cached".to_string() } else { when.clone() }))
                 .found(2)
-                .can("diff upload switch cached on")
+                .can(format!("diff upload switch on in flags{when}"))
                 .behind("diff")
                 .seen(received, received)
-                .detail(format!("{when}{rule}; while on, turn diffs of your repos can go out as analytics events (issue #71902)"))
+                .detail(format!("Statsig gate {DIFF_GATE}{rule}; while on, turn diffs of your repos can go out as analytics events (issue #71902)"))
                 .to("OpenAI (chatgpt.com/backend-api/wham/analytics-events)")
                 .from(ctx.tilde(&dir))
         }
@@ -158,12 +164,13 @@ fn diffs(ctx: &Ctx, logs: &[(PathBuf, Vec<u8>)]) -> Item {
     if !files.is_empty() {
         parts.push(format!("{} ({})", plural(files.len() as u64, "snapshot file", "snapshot files"), util::gb(bytes)));
     }
-    if secrets.unique() > 0 {
-        parts.push(format!("{} inside: {}", plural(secrets.unique(), "key-like string", "key-like strings"), secrets.labels()));
+    if secrets.strong() > 0 {
+        parts.push(format!("{} inside: {}", plural(secrets.strong(), "key", "keys"), secrets.labels(true)));
     }
-    if let Some(n) = secrets.own_note() {
-        parts.push(n);
+    if secrets.possible() > 0 {
+        parts.push(format!("{} not counted", plural(secrets.possible(), "other key-like string", "other key-like strings")));
     }
+    parts.extend(secrets.notes());
     if event_lines > 0 {
         parts.push(format!("{} in the app logs", plural(event_lines, "diff-upload log line", "diff-upload log lines")));
     }
@@ -173,7 +180,7 @@ fn diffs(ctx: &Ctx, logs: &[(PathBuf, Vec<u8>)]) -> Item {
     }
     ev.extend(log_paths);
     Item::new(APP, "diff", format!("Code diffs staged for upload to OpenAI{}", if event_lines > 0 { " and upload events logged" } else { "" }))
-        .found(if secrets.unique() > 0 { 3 } else { 2 })
+        .found(if secrets.strong() > 0 { 3 } else { 2 })
         .count(files.len() as u64)
         .seen(first, last)
         .detail(parts.join("; "))

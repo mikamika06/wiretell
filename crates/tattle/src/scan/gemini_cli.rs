@@ -57,31 +57,36 @@ fn chats(ctx: &Ctx, dot: &Path) -> Vec<Item> {
             .to("Google (generativelanguage / cloudcode-pa.googleapis.com)")
             .from(ctx.tilde(&tmp)),
     ];
-    if secrets.unique() > 0 {
-        let srcs: Vec<PathBuf> = secrets.sources().into_iter().filter_map(|i| files.get(i).map(|f| f.path.clone())).collect();
-        out.push(
-            Item::new(APP, "secret", format!("{} went to Google inside chats", plural(secrets.unique(), "string that looks like a key", "strings that look like keys")))
-                .found(secrets.max_severity().max(2))
-                .count(secrets.unique())
-                .detail(secrets.with_own(secrets.labels()))
-                .to("Google")
-                .from(util::evidence(ctx, &srcs, 3)),
-        );
-    } else {
-        out.push(Item::new(APP, "secret", "Key-like strings in saved chats").detail(secrets.with_own("none".to_string())));
-    }
+    let srcs: Vec<PathBuf> = secrets.sources().into_iter().filter_map(|i| files.get(i).map(|f| f.path.clone())).collect();
+    let ev = if srcs.is_empty() { ctx.tilde(&tmp) } else { util::evidence(ctx, &srcs, 3) };
+    out.extend(secrets.rows(
+        APP,
+        "Google",
+        "Google",
+        format!("in {}", plural(srcs.len() as u64, "saved chat", "saved chats")),
+        "none".to_string(),
+        ev,
+    ));
     out
+}
+
+fn usage_flag(p: &Path) -> Option<bool> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
+    v.get("privacy").and_then(|x| x.get("usageStatisticsEnabled")).or_else(|| v.get("usageStatisticsEnabled")).and_then(|x| x.as_bool())
 }
 
 fn setting(ctx: &Ctx, dot: &Path) -> Item {
     let p = dot.join("settings.json");
-    let v: serde_json::Value = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::Value::Null);
-    let flag = v
-        .get("usageStatisticsEnabled")
-        .or_else(|| v.get("privacy").and_then(|x| x.get("usageStatisticsEnabled")))
-        .and_then(|x| x.as_bool());
-    if flag == Some(false) {
-        return Item::new(APP, "setting", "Usage statistics").detail("off (usageStatisticsEnabled: false)").from(ctx.tilde(&p));
+    let pick = |var: &str, default: &str| match ctx.var(var) {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => ctx.sys(default),
+    };
+    let system = pick("GEMINI_CLI_SYSTEM_SETTINGS_PATH", "/Library/Application Support/GeminiCli/settings.json");
+    let defaults = pick("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", "/Library/Application Support/GeminiCli/system-defaults.json");
+    let decided = [system, p.clone(), defaults].into_iter().find_map(|f| usage_flag(&f).map(|v| (v, f)));
+    let flag = decided.as_ref().map(|d| d.0);
+    if let Some((false, f)) = &decided {
+        return Item::new(APP, "setting", "Usage statistics").detail(format!("off: usageStatisticsEnabled false in {}", ctx.tilde(f))).from(ctx.tilde(f));
     }
     let logged_in = dot.join("oauth_creds.json").is_file() || dot.join("google_accounts.json").is_file();
     let mut detail = match util::mtime(&dot.join("installation_id")) {
@@ -92,7 +97,10 @@ fn setting(ctx: &Ctx, dot: &Path) -> Item {
     if logged_in {
         detail.push_str(", and your Google email");
     }
-    detail.push_str("; \"usageStatisticsEnabled\": false in ~/.gemini/settings.json turns them off");
+    if let Some((true, f)) = &decided {
+        detail.push_str(&format!("; usageStatisticsEnabled true in {}", ctx.tilde(f)));
+    }
+    detail.push_str("; checked ~/.gemini/settings.json and the system settings and defaults in /Library/Application Support/GeminiCli; \"usageStatisticsEnabled\": false under \"privacy\" turns them off");
     Item::new(APP, "setting", if flag == Some(true) { "Usage statistics: on" } else { "Usage statistics: on (default)" })
         .found(1)
         .can(if flag == Some(true) { "usage statistics on" } else { "usage statistics on by default" })

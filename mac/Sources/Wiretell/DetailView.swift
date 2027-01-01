@@ -105,6 +105,12 @@ struct DetailHeader: View {
         return .secondary
     }
 
+    private var canDoLine: String? {
+        var labels: [String] = []
+        for f in detail.findings where f.kind == "access" && !labels.contains(f.label) { labels.append(f.label) }
+        return labels.isEmpty ? nil : "more than you asked: " + labels.joined(separator: " \u{00B7} ")
+    }
+
     private var appLine: String {
         var parts = [row.appName]
         if let s = session {
@@ -177,6 +183,9 @@ struct DetailHeader: View {
                     fact("Asked for", Intent.describe(kind: row.kind, vendor: row.vendor, method: row.method),
                          color: row.intent == .notAsked ? .red : .primary)
                 }
+                if let can = canDoLine {
+                    fact("Can do", can, color: Palette.amber)
+                }
                 fact("App", appLine)
                 fact("Time", timeLine)
                 fact("Sent", sentLine)
@@ -248,6 +257,7 @@ struct FindingRow: View {
                     .frame(width: 60, alignment: .leading)
                 Text(finding.label)
                     .foregroundStyle(finding.kind == "signin" ? Color.secondary
+                                     : finding.kind == "access" ? Palette.amber
                                      : finding.kind == "secret" || finding.kind == "capability" || notAsked ? Color.red : Color.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)

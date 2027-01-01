@@ -64,7 +64,7 @@ CREATE TABLE findings (
   start INTEGER, end INTEGER
 );
 CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY, started_at REAL NOT NULL, ended_at REAL, version TEXT);
-CREATE TABLE IF NOT EXISTS scan_items (id INTEGER PRIMARY KEY, scan_id INTEGER NOT NULL, app_id TEXT NOT NULL, app TEXT NOT NULL, asked INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, count INTEGER, first_seen REAL, last_seen REAL, receiver TEXT, severity INTEGER NOT NULL, found INTEGER NOT NULL, evidence TEXT);
+CREATE TABLE IF NOT EXISTS scan_items (id INTEGER PRIMARY KEY, scan_id INTEGER NOT NULL, app_id TEXT NOT NULL, app TEXT NOT NULL, asked INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, count INTEGER, first_seen REAL, last_seen REAL, receiver TEXT, severity INTEGER NOT NULL, found INTEGER NOT NULL, evidence TEXT, tone TEXT);
 CREATE INDEX flows_session ON flows(session_id);
 CREATE INDEX flows_ts ON flows(ts);
 CREATE INDEX findings_flow ON findings(flow_id);
@@ -494,9 +494,7 @@ def claude_code(db, t0, ended=True):
 
     end = t0 + 17.5 * 60
     tt = t0 + 3
-    n = 0
     while tt < end:
-        n += 1
         events = [{"event_type": "ClaudeCodeInternalEvent",
                    "event_data": {"event_name": name, "session_id": "5e55" + rand_chars(28, "0123456789abcdef"),
                                   "model": "claude-opus-4-5", "head_sha": "c16855" + rand_chars(34, "0123456789abcdef"),
@@ -521,23 +519,6 @@ def claude_code(db, t0, ended=True):
                                      ["x-service-name", "claude-code"]]),
                 req_content_type="application/json", req_encoding="gzip", req_wire_bytes=wire, req_body=raw,
                 res_headers=json_res_headers(2), res_content_type="application/json", res_wire_bytes=2, res_body=b"{}")
-        if n % 2 == 0:
-            logs = [{"ddsource": "nodejs", "ddtags": f"event:{e['event_data']['event_name']},arch:arm64,platform:darwin",
-                     "message": e["event_data"]["event_name"], "service": "claude-code"} for e in events]
-            raw, wire = body_fields(logs, "gzip")
-            v = View()
-            for i, e in enumerate(logs):
-                for k, val in e.items():
-                    v.add(f"[{i}].{k}: {val}\n")
-            db.flow(sid, "claude-code", tt + 0.8, v.text(), [], vendor="datadog", kind="telemetry",
-                    event="datadog logs", summary=f"{len(logs)} log events", method="POST", scheme="https",
-                    host="http-intake.logs.us5.datadoghq.com", port=443, path="/api/v2/logs", http_version="HTTP/1.1",
-                    status=202, duration_ms=rng.uniform(120, 400),
-                    req_headers=headers([["content-type", "application/json"], ["content-encoding", "gzip"],
-                                         ["dd-api-key", "pub\u2026a9f2"]]),
-                    req_content_type="application/json", req_encoding="gzip", req_wire_bytes=wire, req_body=raw,
-                    res_headers=json_res_headers(2), res_content_type="application/json", res_wire_bytes=2,
-                    res_body=b"{}")
         tt += rng.uniform(24, 36)
     return sid, env_flow_time
 
@@ -939,7 +920,7 @@ def claude_desktop(db, t0):
         _, end = v.add("".join(text for n, text in blocks if n in names))
         v.mark_sub(token, kind="signin", severity=0, rule="anthropic-oauth-token", label="signs in to its own service",
                    detail="Anthropic OAuth token \u2192 bridge.claudeusercontent.com")
-        v.mark(start, end - 1, kind="capability", severity=2, rule="device-tools-offered",
+        v.mark(start, end - 1, kind="access", severity=2, rule="device-tools-offered",
                label=f"offers {len(names)} tools on this Mac to the cloud", detail=bridge_families(names, 0))
         body = json.dumps({"type": "connect", "oauth_token": token, "device_name": "demo-mac", "device_id": device,
                            "tools": [tool_json(text) for n, text in blocks if n in names]})
@@ -979,52 +960,6 @@ def claude_desktop(db, t0):
     return sid
 
 
-def gemini(db, t0):
-    sid = db.session(app_id="gemini-desktop", app="Gemini", mode="open", command="/Applications/Gemini.app",
-                     project=None, pid=42391, proxy_port=53302, started_at=t0)
-    t = t0 + 40
-    v = View()
-    v.add("f.req[0][0]:\nExplain half-even rounding with an example in EUR.\n")
-    v.add("f.req[0][4]: ")
-    s, e = v.add(HOSTNAME)
-    v.mark(s, e, kind="identifier", severity=1, rule="computer-name", label="Computer name", detail=HOSTNAME)
-    v.add("\n")
-    raw = ("f.req=" + json.dumps([[None, "Explain half-even rounding with an example in EUR."]])).encode()
-    db.flow(sid, "gemini-desktop", t, v.text(), v.findings, vendor="google", kind="model", event="StreamGenerate",
-            summary="1 prompt", method="POST", scheme="https", host="gemini.google.com", port=443,
-            path="/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate", http_version="HTTP/2",
-            status=200, duration_ms=5200, req_headers=headers([["content-type", "application/x-www-form-urlencoded;charset=UTF-8"]]),
-            req_content_type="application/x-www-form-urlencoded;charset=UTF-8", req_wire_bytes=len(raw), req_body=raw,
-            res_headers=json_res_headers(2200, "application/json+protobuf"), res_content_type="application/json+protobuf",
-            res_wire_bytes=2200, res_body=b")]}'\n[[\"wrb.fr\",null,\"[...]\"]]")
-    tt = t0 + 2
-    while tt < t0 + 14 * 60:
-        v = View()
-        n = rng.randint(6, 18)
-        for i in range(n):
-            v.add(f"log_event[{i}].event_code: {rng.choice(['APP_OPEN', 'SIDEBAR_SHOWN', 'PROMPT_SUBMIT', 'RESPONSE_SHOWN', 'IDLE'])}\n")
-        raw, wire = body_fields(bytes(rng.getrandbits(8) for _ in range(300 + n * 40)), None)
-        db.flow(sid, "gemini-desktop", tt, v.text(), [], vendor="google", kind="telemetry", event="clearcut log",
-                summary=f"{n} events", method="POST", scheme="https", host="play.googleapis.com", port=443,
-                path="/log?format=json&hasfast=true", http_version="HTTP/2", status=200,
-                duration_ms=rng.uniform(80, 260), req_headers=headers([["content-type", "application/x-protobuf"]]),
-                req_content_type="application/x-protobuf", req_wire_bytes=wire, req_body=raw,
-                res_headers=json_res_headers(40), res_content_type="application/json", res_wire_bytes=40,
-                res_body=b'{"next_request_wait_millis":"30000"}')
-        tt += rng.uniform(30, 75)
-    return sid
-
-
-def cursor(db, t0):
-    sid = db.session(app_id="cursor", app="Cursor", mode="open", command="/Applications/Cursor.app",
-                     project=None, pid=None, proxy_port=53207, started_at=t0, ended_at=t0 + 240, exit_code=0)
-    for i, host in enumerate(["api2.cursor.sh", "api3.cursor.sh", "marketplace.cursorapi.com"]):
-        db.flow(sid, "cursor", t0 + 2 + i * 7, None, [], vendor="other", kind="passthrough", event="not read",
-                summary="passed through unread: wiretell's certificate is not trusted yet", method="CONNECT",
-                scheme="https", host=host, port=443, path="")
-    return sid
-
-
 SCAN_ITEMS = [
     ("claude-desktop", "Claude.app", 0, "beacon", "Sift fraud beacon with your account id",
      "6 of 6 carried your account UUID; 0 a chat title; each also carries ~75 device fingerprint fields",
@@ -1032,7 +967,7 @@ SCAN_ITEMS = [
     ("claude-desktop", "Claude.app", 0, "flag", "Device check (Umber Finch)",
      "flag 4002574122 off in 1,092 cached flags, no umber-finch files, no [umber-finch] log lines, no device_check_token",
      None, None, None, None, 0, 0, "~/Library/Application Support/Claude/fcache"),
-    ("claude-desktop", "Claude.app", 0, "flag", "Remote device bridge offered this Mac's file tools to claude.ai",
+    ("claude-desktop", "Claude.app", 0, "access", "Remote device bridge offered this Mac's file tools to claude.ai",
      "connected 23 times; 79 tools incl. device_list_dir, device_stage_files, device_commit_files, device_request_folder_access",
      23, -38, -0.02, "Anthropic (claude.ai)", 1, 1, "~/Library/Logs/Claude/main.log"),
     ("chatgpt", "ChatGPT.app (Codex)", 0, "flag",
@@ -1043,7 +978,7 @@ SCAN_ITEMS = [
     ("chatgpt", "ChatGPT.app (Codex)", 0, "diff", "Code diffs staged or sent for upload",
      "no ~/.codex/turn-diff-snapshots, no codex_turn_diff_event in the app logs",
      None, None, None, None, 0, 0, None),
-    ("gemini-desktop", "Gemini.app", 0, "flag", "Registered this Mac with Google as a remote-control device",
+    ("gemini-desktop", "Gemini.app", 0, "access", "Registered this Mac with Google as a remote-control device",
      "2,140 registrations; the Gemini backend can ask the Mac to run its bundled tools (ExecuteRemoteTools)",
      2140, -11.4, -0.03, "Google (robinfrontend-pa.googleapis.com)", 1, 1,
      "~/Library/Caches/com.google.GeminiMacOS/Logs/diagnostic20261221-101512-5C1E.log; "
@@ -1083,6 +1018,14 @@ SCAN_ITEMS = [
 ]
 
 
+def scan_tone(asked, kind, sev, found):
+    if not found:
+        return "clean"
+    if kind == "info" or sev == 0 or (asked and kind != "secret"):
+        return "grey"
+    return "amber" if kind in ("access", "setting", "flag") else "red"
+
+
 def add_scan(conn, started):
     cur = conn.execute("INSERT INTO scans (started_at, ended_at, version) VALUES (?, ?, ?)", (started, started + 3.4, "0.1.0"))
     sid = cur.lastrowid
@@ -1092,10 +1035,10 @@ def add_scan(conn, started):
             detail = detail.replace("{first}", f"{t.tm_mday} {time.strftime('%b %Y', t)}")
         conn.execute(
             "INSERT INTO scan_items (scan_id, app_id, app, asked, kind, title, detail, count, first_seen, last_seen, "
-            "receiver, severity, found, evidence) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "receiver, severity, found, evidence, tone) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (sid, app_id, app, asked, kind, title, detail, count,
              None if first is None else started + first * 86400, None if last is None else started + last * 86400,
-             receiver, sev, found, evidence))
+             receiver, sev, found, evidence, scan_tone(asked, kind, sev, found)))
 
 
 def finish(conn, path):
@@ -1120,8 +1063,6 @@ def main():
     codex(db, start + 19 * 60)
     chatgpt(db, start + 29 * 60)
     claude_desktop(db, start + 31 * 60)
-    gemini(db, start + 37 * 60)
-    cursor(db, start + 60)
     add_scan(db.conn, now - 6 * 60)
     db.conn.commit()
     flows = db.conn.execute("SELECT count(*), sum(length(view)) FROM flows").fetchone()

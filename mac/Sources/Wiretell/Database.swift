@@ -233,8 +233,9 @@ final class Reader: @unchecked Sendable {
             if a.sentUnasked { snap.answerApps += 1 }
         }
         snap.answerHosts = Set(recent.flatMap(\.redHosts)).count
-        snap.answerOffer = recent.compactMap(\.topOffer).max { AppSummary.leadingNumber($0.label) < AppSummary.leadingNumber($1.label) }?.label
         snap.answerCalled = Set(recent.flatMap(\.called)).count
+        if snap.answerCalled == 0 { snap.answerCalled = recent.map(\.deviceRuns).reduce(0, +) }
+        snap.canDo = recent.compactMap { a in a.canDo(inList: true).map { CanDo(app: a.name, what: $0) } }
         snap.passHosts = Set(recent.flatMap(\.passHosts)).count
         snap.answerSecrets = Int(scalar("""
             SELECT count(DISTINCT fi.label) FROM findings fi JOIN flows fl ON fl.id = fi.flow_id
@@ -269,7 +270,7 @@ final class Reader: @unchecked Sendable {
             SELECT f.app_id,
                    (SELECT s.app FROM sessions s WHERE s.app_id = f.app_id ORDER BY s.id DESC LIMIT 1),
                    count(*), coalesce(sum(f.sent), 0), max(f.ts),
-                   sum(f.kind = 'model'), sum(f.kind = 'telemetry'), max(f.max_severity)
+                   sum(f.kind = 'model'), sum(f.kind = 'telemetry'), max(f.max_severity), sum(f.kind = 'device')
             FROM f GROUP BY f.app_id ORDER BY max(f.ts) DESC
             """, [since]) { st in
             var a = AppSummary(appId: st.string(0))
@@ -280,6 +281,7 @@ final class Reader: @unchecked Sendable {
             a.modelRequests = Int(st.int(5))
             a.telemetry = Int(st.int(6))
             a.maxSeverity = Int(st.int(7))
+            a.deviceRuns = Int(st.int(8))
             index[a.appId] = apps.count
             apps.append(a)
         }
@@ -358,16 +360,20 @@ final class Reader: @unchecked Sendable {
             }
         }
         rows("""
-            SELECT fl.app_id, fi.rule, fi.label, max(coalesce(fi.detail, ''))
+            SELECT fl.app_id, fi.rule, fi.label, max(coalesce(fi.detail, '')), fi.kind
             FROM findings fi JOIN flows fl ON fl.id = fi.flow_id
-            WHERE fl.ts >= ? AND fi.kind = 'capability' GROUP BY fl.app_id, fi.rule, fi.label ORDER BY min(fi.id)
+            WHERE fl.ts >= ? AND fi.kind IN ('access', 'capability') GROUP BY fl.app_id, fi.kind, fi.rule, fi.label ORDER BY min(fi.id)
             """, [since]) { st in
             guard let i = index[st.string(0)] else { return }
             let label = st.string(2)
-            if st.string(1) == "device-tools-offered" || label.hasPrefix("offers ") {
-                apps[i].offers.append(Offer(label: label, detail: st.string(3)))
-            } else {
+            let offer = Offer(label: label, detail: st.string(3))
+            let offered = st.string(1) == "device-tools-offered" || label.hasPrefix("offers ")
+            if st.string(4) == "capability" && !offered {
                 apps[i].called.append(label)
+            } else if offered {
+                apps[i].offers.append(offer)
+            } else {
+                apps[i].access.append(offer)
             }
         }
         rows("""
@@ -421,15 +427,20 @@ final class Reader: @unchecked Sendable {
         }
         guard let head else { return nil }
         var items: [ScanItem] = []
+        var columns: Set<String> = []
+        rows("SELECT name FROM pragma_table_info('scan_items')") { st in columns.insert(st.string(0)) }
+        let tone = columns.contains("tone") ? "tone" : "NULL"
+        let canDo = columns.contains("can_do") ? "can_do" : "NULL"
         rows("""
-            SELECT id, app_id, app, asked, kind, title, detail, count, first_seen, last_seen, receiver, severity, found, evidence
+            SELECT id, app_id, app, asked, kind, title, detail, count, first_seen, last_seen, receiver, severity, found, evidence,
+                   \(tone), \(canDo)
             FROM scan_items WHERE scan_id = ? ORDER BY id
             """, [head.0]) { st in
             items.append(ScanItem(
                 id: st.int(0), appId: st.string(1), app: st.string(2), asked: st.int(3) != 0, kind: st.string(4),
                 title: st.string(5), detail: st.text(6), count: st.optInt(7), firstSeen: st.optDouble(8),
                 lastSeen: st.optDouble(9), receiver: st.text(10), severity: Int(st.int(11)), found: st.int(12) != 0,
-                evidence: st.text(13)))
+                evidence: st.text(13), tone: st.text(14), canDoText: st.text(15)))
         }
         return ScanResult(id: head.0, startedAt: head.1, endedAt: head.2, items: items)
     }
@@ -460,7 +471,8 @@ final class Reader: @unchecked Sendable {
         CASE WHEN f.finding_count > 0 THEN (SELECT count(*) FROM findings x WHERE x.flow_id = f.id AND x.kind = 'secret') ELSE 0 END,
         CASE WHEN f.finding_count > 0 THEN (SELECT count(DISTINCT coalesce(x.file_path, x.label)) FROM findings x WHERE x.flow_id = f.id AND x.kind IN ('file', 'diff')) ELSE 0 END,
         \(Reader.sent("f")),
-        CASE WHEN f.finding_count > 0 THEN (SELECT count(*) FROM findings x WHERE x.flow_id = f.id AND x.kind = 'capability') ELSE 0 END
+        CASE WHEN f.finding_count > 0 THEN (SELECT count(*) FROM findings x WHERE x.flow_id = f.id AND x.kind = 'capability' AND x.rule <> 'device-tools-offered') ELSE 0 END,
+        CASE WHEN f.finding_count > 0 THEN (SELECT count(*) FROM findings x WHERE x.flow_id = f.id AND (x.kind = 'access' OR x.rule = 'device-tools-offered')) ELSE 0 END
         """
 
     private func flowRow(_ st: Statement) -> FlowRow {
@@ -470,7 +482,8 @@ final class Reader: @unchecked Sendable {
             event: st.text(8), summary: st.text(9), method: st.string(10), host: st.string(11),
             path: st.string(12), status: st.optInt(13).map(Int.init), error: st.text(14),
             reqWire: st.int(15), resWire: st.int(16), findingCount: Int(st.int(17)), maxSeverity: Int(st.int(18)),
-            secretCount: Int(st.int(19)), fileCount: Int(st.int(20)), sent: st.int(21), capabilityCount: Int(st.int(22)))
+            secretCount: Int(st.int(19)), fileCount: Int(st.int(20)), sent: st.int(21), capabilityCount: Int(st.int(22)),
+            accessCount: Int(st.int(23)))
     }
 
     func flows(scope: Scope, onlyFindings: Bool, onlyNotAsked: Bool = false, limit: Int) -> [FlowRow] {
@@ -502,16 +515,17 @@ final class Reader: @unchecked Sendable {
             """, [id]) { st in
             let row = flowRow(st)
             result = FlowDetail(
-                row: row, scheme: st.string(23), port: st.optInt(24).map(Int.init), httpVersion: st.text(25),
-                reqHeaders: Headers.parse(st.text(26)), reqContentType: st.text(27), reqEncoding: st.text(28),
-                reqBody: st.data(29), reqTruncated: st.int(30) != 0, resHeaders: Headers.parse(st.text(31)),
-                resContentType: st.text(32), resBody: st.data(33), resBodyLength: Int(st.optInt(34) ?? 0),
-                view: st.text(35) ?? "", reqBodyLength: Int(st.optInt(36) ?? 0), findings: [])
+                row: row, scheme: st.string(24), port: st.optInt(25).map(Int.init), httpVersion: st.text(26),
+                reqHeaders: Headers.parse(st.text(27)), reqContentType: st.text(28), reqEncoding: st.text(29),
+                reqBody: st.data(30), reqTruncated: st.int(31) != 0, resHeaders: Headers.parse(st.text(32)),
+                resContentType: st.text(33), resBody: st.data(34), resBodyLength: Int(st.optInt(35) ?? 0),
+                view: st.text(36) ?? "", reqBodyLength: Int(st.optInt(37) ?? 0), findings: [])
         }
         guard var detail = result else { return nil }
         rows("SELECT id, kind, severity, rule, label, detail, file_path, start, end FROM findings WHERE flow_id = ? ORDER BY severity DESC, coalesce(start, 0)", [id]) { st in
+            let rule = st.string(3)
             detail.findings.append(Finding(
-                id: st.int(0), kind: st.string(1), severity: Int(st.int(2)), rule: st.string(3),
+                id: st.int(0), kind: rule == "device-tools-offered" ? "access" : st.string(1), severity: Int(st.int(2)), rule: st.string(3),
                 label: st.string(4), detail: st.text(5), filePath: st.text(6),
                 start: st.optInt(7).map(Int.init), end: st.optInt(8).map(Int.init)))
         }

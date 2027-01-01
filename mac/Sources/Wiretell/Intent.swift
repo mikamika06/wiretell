@@ -53,6 +53,7 @@ enum Intent: Int {
         case "tls_fail": return "refused certificate"
         case "update": return "updates"
         case "passthrough": return "unread hosts"
+        case "device": return "tools the cloud ran"
         default: return thirdParty ? vendorName(vendor) : "other calls"
         }
     }
@@ -70,6 +71,7 @@ enum Intent: Int {
         case "config": return "Expected: app settings and feature flags" + (thirdParty ? " from \(vendorName(vendor))" : "")
         case "app": return "Expected: the app\u{2019}s own traffic"
         case "tls_fail": return "No: refused Wiretell\u{2019}s certificate, content not visible"
+        case "device": return "No: the cloud ran a tool on this Mac"
         default: return "No: " + (thirdParty ? "call to \(vendorName(vendor))" : "other call")
         }
     }
@@ -92,33 +94,37 @@ struct IntentDot: View {
 struct FindingBadge: View {
     let secrets: Int
     let files: Int
-    var tools = 0
+    var ran = false
+    var access = 0
     var notAsked = false
     var compact = false
 
     private var fileColor: Color { notAsked ? .red : .secondary }
+    private var tools: Bool { ran || access > 0 }
+    private var toolsColor: Color { ran ? .red : Palette.amber }
+    private var toolsHelp: String { ran ? "the cloud used a tool on this Mac" : "offers tools on this Mac to the cloud, none called here" }
 
     var body: some View {
         if compact {
             Group {
                 if secrets > 0 {
                     Text(Fmt.plural(secrets, "secret")).foregroundStyle(Color.red)
-                } else if tools > 0 {
-                    Text("Mac tools").foregroundStyle(Color.red)
+                } else if tools {
+                    Text("Mac tools").foregroundStyle(toolsColor)
                 } else if files > 0 {
                     Text(Fmt.plural(files, "file")).foregroundStyle(fileColor)
                 }
             }
             .lineLimit(1)
-            .help([secrets > 0 ? Fmt.plural(secrets, "secret") : nil, tools > 0 ? "offers or runs tools on this Mac" : nil,
+            .help([secrets > 0 ? Fmt.plural(secrets, "secret") : nil, tools ? toolsHelp : nil,
                    files > 0 ? Fmt.plural(files, "file") : nil].compactMap { $0 }.joined(separator: ", "))
         } else {
             HStack(spacing: 6) {
                 if secrets > 0 {
                     Text(Fmt.plural(secrets, "secret")).foregroundStyle(Color.red)
                 }
-                if tools > 0 {
-                    Text("Mac tools").foregroundStyle(Color.red)
+                if tools {
+                    Text("Mac tools").foregroundStyle(toolsColor).help(toolsHelp)
                 }
                 if files > 0 {
                     Text(Fmt.plural(files, "file")).foregroundStyle(fileColor)

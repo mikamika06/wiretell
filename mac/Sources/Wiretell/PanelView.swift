@@ -11,7 +11,11 @@ struct PanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             Group {
-                if let id = drill ?? initialDrill, let app = store.snapshot.apps.first(where: { $0.appId == id }) ?? store.snapshot.allApps.first(where: { $0.appId == id }) {
+                if store.confirmingUndo {
+                    PanelUndoConfirm()
+                } else if store.choosingWatch {
+                    PanelWatchPicker()
+                } else if let id = drill ?? initialDrill, let app = store.snapshot.apps.first(where: { $0.appId == id }) ?? store.snapshot.allApps.first(where: { $0.appId == id }) {
                     PanelAppFlows(app: app, filter: initialFilter, back: { drill = nil })
                 } else {
                     PanelOverview(open: { drill = $0 })
@@ -68,10 +72,8 @@ struct PanelOverview: View {
             if s.answerSecrets > 0 {
                 why.append(Fmt.plural(s.answerSecrets, "secret") + (s.answerSecretsOnlyModel ? " inside the model request" : ""))
             }
-            if let offer = s.answerOffer {
-                why.append(s.answerCalled > 0 ? "\(offer), \(s.answerCalled) called" : offer)
-            } else if s.answerCalled > 0 {
-                why.append("the cloud called \(Fmt.plural(s.answerCalled, "tool")) on this Mac")
+            if s.answerCalled > 0 {
+                why.append("the cloud ran \(Fmt.plural(s.answerCalled, "tool")) on this Mac")
             }
             if s.answerTls > 0 && s.answerRequests == 0 {
                 why.append("\(Fmt.plural(s.answerTls, "connection")) it would not let Wiretell read")
@@ -107,6 +109,16 @@ struct PanelOverview: View {
         return lead("No, nothing found")
     }
 
+    private var fromScan: Bool {
+        let s = snap
+        guard let scan = s.scan else { return false }
+        return !s.hasCaptures || (!s.answerYes && scan.yes)
+    }
+
+    private var canDoList: [CanDo] {
+        fromScan ? (snap.scan?.canDo ?? []) : snap.canDo
+    }
+
     private var subline: String {
         let s = snap
         if !s.hasCaptures, let scan = s.scan {
@@ -128,6 +140,15 @@ struct PanelOverview: View {
                     Text(answer)
                         .font(.system(size: 13))
                         .fixedSize(horizontal: false, vertical: true)
+                    if let line = CanDo.line(canDoList, limit: 3), let full = CanDo.line(canDoList) {
+                        Text(line)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.amber)
+                            .lineLimit(4)
+                            .truncationMode(.tail)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .help(full)
+                    }
                     Text(subline)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
@@ -167,6 +188,105 @@ struct PanelOverview: View {
                 }
             }
         }
+    }
+}
+
+struct PanelWatchPicker: View {
+    @Environment(Store.self) private var store
+    @State private var backHover = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Button { store.choosingWatch = false } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                        .background(RoundedRectangle(cornerRadius: 6).fill(backHover ? Color.primary.opacity(0.08) : Color.clear))
+                }
+                .buttonStyle(.plain)
+                .onHover { backHover = $0 }
+                .help("Back")
+                .accessibilityLabel("Back")
+                Text("Watch an App").font(.system(size: 13, weight: .semibold))
+                Spacer()
+            }
+            .padding(.leading, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+            Text("Opens the app through Wiretell, so its requests are recorded from the first one. Quit the app first if it is running.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            VStack(spacing: 0) {
+                ForEach(WatchTarget.allCases) { w in
+                    let installed = w.installed
+                    HoverRow {
+                        store.choosingWatch = false
+                        store.watch(w)
+                    } content: {
+                        HStack(spacing: 8) {
+                            AppIconView(appId: w.appId, size: 20)
+                            Text(w.rawValue).font(.system(size: 13))
+                            Spacer()
+                            if !installed {
+                                Text("Not installed")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                    }
+                    .disabled(!installed)
+                    .opacity(installed ? 1 : 0.5)
+                    .accessibilityLabel(installed ? w.rawValue : "\(w.rawValue), not installed")
+                }
+            }
+            .padding(.horizontal, 6)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+struct PanelUndoConfirm: View {
+    @Environment(Store.self) private var store
+    @State private var purge = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Undo all changes Wiretell made?")
+                .font(.system(size: 13, weight: .semibold))
+            Text("This stops Wiretell\u{2019}s proxies, restores the proxy settings and removes the trusted certificate and the CA files Wiretell created.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle(isOn: $purge) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Also delete captured data (flows.db)")
+                        .font(.system(size: 12))
+                    Text(purge ? "Deletes \(Fmt.path(store.path) ?? store.path) and everything Wiretell recorded." : "Captured flows stay on disk.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.checkbox)
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Cancel") { store.confirmingUndo = false }
+                    .keyboardShortcut(.cancelAction)
+                Button("Undo Changes", role: .destructive) { store.undoAll(purge: purge) }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.regular)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
     }
 }
 
@@ -244,6 +364,7 @@ struct ScanSection: View {
                     }
                     Spacer(minLength: 0)
                 }
+                .accessibilityElement(children: .combine)
             }
         }
         .padding(.horizontal, 10)
@@ -259,6 +380,8 @@ struct ScanItemRow: View {
             Group {
                 if item.red {
                     Circle().fill(Color.red)
+                } else if item.amber {
+                    Circle().fill(Palette.amber)
                 } else {
                     Circle().strokeBorder(Color.secondary.opacity(0.6), lineWidth: 1)
                 }
@@ -268,7 +391,7 @@ struct ScanItemRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.head)
                     .font(.system(size: 11))
-                    .foregroundStyle(item.red ? Color.red : Color.secondary)
+                    .foregroundStyle(item.red ? Color.red : item.amber ? Palette.amber : Color.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 if let meta = item.meta {
@@ -377,12 +500,21 @@ struct PanelAppRow: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
-                    if let cap = Notable.capability(app) {
-                        Text(cap)
+                    if let line = Notable.ran(app) {
+                        Text(line)
                             .font(.system(size: 11))
+                            .foregroundStyle(Color.red)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(line)
+                    }
+                    if let line = Notable.canDo(app) {
+                        Text(line)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.amber)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
-                            .help(Notable.capabilityDetail(app) ?? "")
+                            .help(app.canDoDetail ?? line)
                     }
                     if let line = Notable.signin(app) {
                         Text(line)
@@ -454,11 +586,18 @@ struct PanelAppFlows: View {
                     Text(Notable.asked(app))
                     Text(Notable.notAsked(app))
                 }
-                if let cap = Notable.capability(app) {
-                    Text(cap)
+                if let line = Notable.ran(app) {
+                    Text(line)
+                        .foregroundStyle(Color.red)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let d = Notable.capabilityDetail(app) {
+                }
+                if let line = Notable.canDo(app) {
+                    Text(line)
+                        .foregroundStyle(Palette.amber)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let d = app.canDoDetail {
                         Text(d)
                             .foregroundStyle(.tertiary)
                             .lineLimit(2)
@@ -556,7 +695,7 @@ struct PanelFlowRow: View {
                 Text(row.isTLSFailure ? "refused" : row.isPassthrough ? "not read" : Fmt.size(row.sent))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                FindingBadge(secrets: row.secretCount, files: row.fileCount, tools: row.capabilityCount, notAsked: row.intent == .notAsked)
+                FindingBadge(secrets: row.secretCount, files: row.fileCount, ran: row.ranTool, access: row.accessCount, notAsked: row.intent == .notAsked)
             }
             .font(.system(size: 11))
         }
@@ -596,44 +735,18 @@ struct PanelFooter: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            MenuRow(title: "Watch an App", chevron: true) { WatchMenu.pop(store: store) }
+            MenuRow(title: "Watch an App", chevron: true) {
+                store.confirmingUndo = false
+                store.choosingWatch.toggle()
+            }
             MenuRow(title: "Open Wiretell Window") { MainWindowController.show(focus: nil) }
-            MenuRow(title: "Undo All Changes\u{2026}") { store.undoAll() }
+            MenuRow(title: "Undo All Changes\u{2026}") {
+                store.choosingWatch = false
+                store.confirmingUndo = true
+            }
             MenuRow(title: "Quit Wiretell", shortcut: "\u{2318}Q") { NSApp.terminate(nil) }
                 .keyboardShortcut("q")
         }
-    }
-}
-
-@MainActor enum WatchMenu {
-    final class Target: NSObject {
-        var handlers: [() -> Void] = []
-        @objc func fire(_ sender: NSMenuItem) {
-            guard sender.tag >= 0 && sender.tag < handlers.count else { return }
-            handlers[sender.tag]()
-        }
-    }
-
-    private static var target: Target?
-
-    static func pop(store: Store) {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        let t = Target()
-        for (i, w) in WatchTarget.allCases.enumerated() {
-            let item = NSMenuItem(title: w.rawValue, action: #selector(Target.fire(_:)), keyEquivalent: "")
-            item.tag = i
-            item.target = t
-            let icon = AppIcon.image(for: w.appId).copy() as? NSImage
-            icon?.size = NSSize(width: 16, height: 16)
-            item.image = icon
-            item.isEnabled = w.installed
-            if !w.installed { item.toolTip = "Not installed" }
-            t.handlers.append { store.watch(w) }
-            menu.addItem(item)
-        }
-        target = t
-        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 }
 

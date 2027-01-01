@@ -1,4 +1,4 @@
-use super::util::{self, plural};
+use super::util::{self, num, plural};
 use super::{Ctx, Item};
 use memchr::memmem;
 use std::collections::BTreeSet;
@@ -54,42 +54,75 @@ fn remote(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {
     if n == 0 {
         return Item::new(APP, "access", "Remote control registration").detail("not in the app logs").from(ctx.tilde(&caches.join("Logs")));
     }
-    Item::new(APP, "access", "Registered this Mac with Google as a remote-control device")
+    let (tools, folders, offers) = offered(logs);
+    let with = if offers == 0 {
+        String::new()
+    } else if tools == 0 && folders == 0 {
+        ", with 0 tools and 0 folders".to_string()
+    } else {
+        format!(", with up to {} and {}", plural(tools, "tool", "tools"), plural(folders, "folder", "folders"))
+    };
+    let detail = if offers == 0 {
+        "the log does not say which tools or folders it offered".to_string()
+    } else {
+        format!("every one of {} says \"Registering with {tools} tools, {folders} folders\"", plural(offers, "registration line", "registration lines"))
+    };
+    Item::new(APP, "access", format!("Registered this Mac as a remote-control device {}{with}", plural(n, "time", "times")))
         .found(1)
-        .can("remote-control device")
+        .can(if tools == 0 && folders == 0 && offers > 0 { "remote-control device, 0 tools".to_string() } else { "remote-control device".to_string() })
         .count(n)
         .seen(first, last)
-        .detail(format!("{}; the Gemini backend can ask the Mac to run its bundled tools (ExecuteRemoteTools)", plural(n, "registration", "registrations")))
+        .detail(if tools == 0 && folders == 0 { detail } else { format!("{detail}; up to {tools} tools and {folders} folders") })
         .to("Google (robinfrontend-pa.googleapis.com)")
         .from(util::evidence(ctx, &paths, 2))
 }
 
-fn clearcut(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {
-    let (n, first, last, paths) = lines(logs, b"ClearcutServiceImpl");
-    let (failed, _, _, _) = lines(logs, b"Clearcut upload failed");
-    let (reached, _, _, _) = lines(logs, b"domain=com.google.HTTPStatus");
-    let perf = util::walk(&caches.join("PerformanceLogs"), 0, &|p: &Path| p.extension().is_some_and(|x| x == "json"));
-    if n == 0 {
-        return Item::new(APP, "telemetry", "Usage logging to Google (Clearcut)").detail("not in the app logs").from(ctx.tilde(&caches.join("Logs")));
+fn offered(logs: &[(PathBuf, Vec<u8>)]) -> (u64, u64, u64) {
+    let pat = b"Registering with ";
+    let (mut tools, mut folders, mut n) = (0u64, 0u64, 0u64);
+    for (_, b) in logs {
+        for i in memmem::find_iter(b, pat) {
+            let rest = &b[i + pat.len()..b.len().min(i + pat.len() + 64)];
+            let s = String::from_utf8_lossy(rest);
+            let mut words = s.split_whitespace();
+            let (Some(t), Some("tools,"), Some(f), Some(w)) = (words.next(), words.next(), words.next(), words.next()) else { continue };
+            if !w.starts_with("folders") {
+                continue;
+            }
+            let (Ok(t), Ok(f)) = (t.parse::<u64>(), f.parse::<u64>()) else { continue };
+            n += 1;
+            tools = tools.max(t);
+            folders = folders.max(f);
+        }
     }
-    let mut detail = format!(
-        "{} in its log, {} of them failed uploads; {} reached Google (the server answered with an error code); successful uploads leave no log line",
-        plural(n, "Clearcut line", "Clearcut lines"),
-        util::num(failed),
-        util::num(reached)
-    );
+    (tools, folders, n)
+}
+
+fn clearcut(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {
+    let (failed, first, last, paths) = lines(logs, b"Clearcut upload failed");
+    let perf = util::walk(&caches.join("PerformanceLogs"), 0, &|p: &Path| p.extension().is_some_and(|x| x == "json"));
+    if failed == 0 {
+        let (n, _, _, _) = lines(logs, b"ClearcutServiceImpl");
+        let d = if n == 0 { "not in the app logs" } else { "no upload attempts in the app logs" };
+        return Item::new(APP, "telemetry", "Usage logging to Google (Clearcut)").detail(d).from(ctx.tilde(&caches.join("Logs")));
+    }
+    let (reached, _, _, _) = lines(logs, b"domain=com.google.HTTPStatus");
+    let mut detail = "the app logs only failures, so nothing here shows an upload that worked".to_string();
+    if reached > 0 {
+        detail.push_str(&format!("; {} reached Google and got an error back", num(reached)));
+    }
     if !perf.is_empty() {
         detail.push_str(&format!("; {} kept on disk", plural(perf.len() as u64, "performance report", "performance reports")));
     }
-    let it = Item::new(APP, "telemetry", "Usage logging to Google (Clearcut)")
+    Item::new(APP, "telemetry", format!("Usage logging to Google (Clearcut): {}, all failed", plural(failed, "upload attempt", "upload attempts")))
         .found(1)
-        .count(n)
+        .amber()
+        .count(failed)
         .seen(first, last)
         .detail(detail)
         .to("Google (play.googleapis.com/log)")
         .from(util::evidence(ctx, &paths, 2))
-        .can("tries to log usage to Google");
-    if reached > 0 { it } else { it.amber() }
+        .can("tries to log usage to Google")
 }
 
 fn scopes(ctx: &Ctx, caches: &Path, logs: &[(PathBuf, Vec<u8>)]) -> Item {

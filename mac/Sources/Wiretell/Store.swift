@@ -23,6 +23,8 @@ enum DBStatus: Equatable {
     var focusRequest: FocusRequest?
     var focusToken = 0
     var scanning = false
+    var confirmingUndo = false
+    var choosingWatch = false
 
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var inFlight = false
@@ -200,16 +202,10 @@ enum DBStatus: Equatable {
         }
     }
 
-    func undoAll() {
-        let alert = NSAlert()
-        alert.messageText = "Undo all changes Wiretell made?"
-        alert.informativeText = "This removes the proxy settings, the trusted certificate and the CA files Wiretell created. Captured flows stay on disk."
-        alert.addButton(withTitle: "Undo Changes")
-        alert.addButton(withTitle: "Cancel")
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+    func undoAll(purge: Bool) {
+        confirmingUndo = false
         show("Undoing changes\u{2026}", error: false)
-        CLI.run(["undo"], environment: cliEnvironment) { outcome in
+        CLI.run(purge ? ["undo", "--purge"] : ["undo"], environment: cliEnvironment) { outcome in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     Store.shared?.show(outcome.ok ? (outcome.message.isEmpty ? "All changes were undone." : outcome.message)

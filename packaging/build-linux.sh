@@ -17,7 +17,7 @@ for pair in x86_64:x86_64 aarch64:aarch64; do
   target="$arch-unknown-linux-gnu"
   need_target "$target"
   locked cargo zigbuild --release -p wiretell --target "$target.$GLIBC" -j8
-  bin="$REPO/target/$target/release/wiretell"
+  bin="$CARGO_TARGET_DIR/$target/release/wiretell"
   file "$bin"
   pack_cli "$bin" "$DIST/wiretell-$VERSION-linux-$arch.tar.gz"
 done

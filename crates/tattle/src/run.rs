@@ -1,5 +1,5 @@
 use crate::writer::{Writer, WriterCfg};
-use crate::{ca, home, optout, proxy, store, views};
+use crate::{upstream, ca, home, optout, proxy, store, views};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -156,6 +156,9 @@ pub fn run(o: RunOpts) -> Result<i32> {
         if let Some(n) = off_note {
             eprintln!("{}", p.dim(&format!("wiretell: {n}")));
         }
+        if let Some(n) = upstream::notice(Some(running.port)) {
+            eprintln!("{}", p.dim(&format!("wiretell: {n}")));
+        }
     }
     let mut child = command.spawn().with_context(|| format!("could not start {}", o.cmd[0]))?;
     unsafe {
@@ -220,6 +223,9 @@ pub fn serve(port: u16, app_id: &str, app_name: &str, project: Option<PathBuf>, 
         serde_json::json!({"pid": std::process::id(), "port": port, "app_id": app_id, "session": sid}).to_string(),
     )?;
     println!("wiretell proxy on 127.0.0.1:{port} (session {sid})");
+    if let Some(n) = upstream::notice(Some(port)) {
+        println!("wiretell: {n}");
+    }
     rt.block_on(async {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
         loop {

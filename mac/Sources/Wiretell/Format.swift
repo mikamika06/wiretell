@@ -131,6 +131,8 @@ enum Fmt {
 }
 
 enum Palette {
+    static let amber = Color(nsColor: .systemOrange)
+
     static func severity(_ s: Int) -> Color? {
         switch s {
         case 3...: return .red
@@ -142,6 +144,7 @@ enum Palette {
 
     static func finding(_ kind: String, notAsked: Bool = false) -> Color {
         if kind == "signin" { return Color.secondary.opacity(0.7) }
+        if kind == "access" { return amber }
         if notAsked || kind == "secret" || kind == "capability" { return .red }
         return Color.secondary.opacity(kind == "identifier" ? 0.45 : 0.7)
     }
@@ -149,6 +152,7 @@ enum Palette {
     static func findingBackground(_ kind: String, notAsked: Bool = false) -> NSColor {
         if kind == "secret" { return NSColor.systemRed.withAlphaComponent(0.24) }
         if kind == "capability" { return NSColor.systemRed.withAlphaComponent(0.12) }
+        if kind == "access" { return NSColor.systemOrange.withAlphaComponent(0.14) }
         if notAsked && kind != "signin" { return NSColor.systemRed.withAlphaComponent(kind == "identifier" ? 0.14 : 0.16) }
         return NSColor(name: nil) { appearance in
             let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -239,19 +243,16 @@ enum Notable {
         return red("not asked for: ") + body
     }
 
-    static func capability(_ app: AppSummary) -> AttributedString? {
-        var parts: [String] = []
-        if let o = app.topOffer { parts.append(o.label) }
-        if !app.called.isEmpty {
-            let tools = app.called.map { $0.hasPrefix("the cloud called ") ? String($0.dropFirst(17)) : $0 }
-            parts.append("the cloud called " + tools.prefix(3).joined(separator: ", ") + (tools.count > 3 ? ", +\(tools.count - 3)" : ""))
-        }
-        return parts.isEmpty ? nil : red(parts.joined(separator: " \u{00B7} "))
+    static func canDo(_ app: AppSummary) -> String? {
+        app.canDo().map { "can do more than you asked: " + $0 }
     }
 
-    static func capabilityDetail(_ app: AppSummary) -> String? {
-        guard let d = app.topOffer?.detail, !d.isEmpty else { return nil }
-        return d
+    static func ran(_ app: AppSummary) -> String? {
+        guard app.ranTools else { return nil }
+        let tools = app.called.map { $0.hasPrefix("the cloud called ") ? String($0.dropFirst(17)) : $0 }
+        guard !tools.isEmpty else { return "the cloud ran " + Fmt.plural(app.deviceRuns, "tool") + " on this Mac" }
+        return "the cloud ran " + Fmt.plural(tools.count, "tool") + " on this Mac: "
+            + tools.prefix(3).joined(separator: ", ") + (tools.count > 3 ? ", +\(tools.count - 3)" : "")
     }
 
     static func signin(_ app: AppSummary) -> String? {

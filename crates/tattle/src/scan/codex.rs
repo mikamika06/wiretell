@@ -112,19 +112,16 @@ fn sessions(ctx: &Ctx) -> Vec<Item> {
             .to("OpenAI (chatgpt.com)")
             .from(ctx.tilde(&root)),
     ];
-    if secrets.unique() > 0 {
-        let srcs: Vec<PathBuf> = secrets.sources().into_iter().filter_map(|i| files.get(i).map(|f| f.path.clone())).collect();
-        out.push(
-            Item::new(APP, "secret", format!("{} went to OpenAI inside command output", plural(secrets.unique(), "string that looks like a key", "strings that look like keys")))
-                .found(secrets.max_severity().max(2))
-                .count(secrets.unique())
-                .detail(secrets.with_own(format!("{}; in {}", secrets.labels(), plural(secrets.texts_with, "tool output", "tool outputs"))))
-                .to("OpenAI (chatgpt.com)")
-                .from(util::evidence(ctx, &srcs, 3)),
-        );
-    } else {
-        out.push(Item::new(APP, "secret", "Key-like strings in tool output").detail(secrets.with_own(format!("none in {}", plural(outputs, "tool output", "tool outputs")))));
-    }
+    let srcs: Vec<PathBuf> = secrets.sources().into_iter().filter_map(|i| files.get(i).map(|f| f.path.clone())).collect();
+    let ev = if srcs.is_empty() { ctx.tilde(&root) } else { util::evidence(ctx, &srcs, 3) };
+    out.extend(secrets.rows(
+        APP,
+        "OpenAI",
+        "OpenAI (chatgpt.com)",
+        format!("in {}", plural(secrets.texts_with, "tool output", "tool outputs")),
+        format!("none in {}", plural(outputs, "tool output", "tool outputs")),
+        ev,
+    ));
     out
 }
 
@@ -208,16 +205,35 @@ pub fn toml_bool(text: &str, section: &str, key: &str) -> Option<bool> {
 }
 
 fn setting(ctx: &Ctx) -> Item {
-    let p = ctx.p(".codex/config.toml");
-    let text = std::fs::read_to_string(&p).unwrap_or_default();
-    match toml_bool(&text, "analytics", "enabled") {
-        Some(false) => Item::new(APP, "setting", "Analytics").detail("off ([analytics] enabled = false)").from(ctx.tilde(&p)),
-        v => Item::new(APP, "setting", if v == Some(true) { "Analytics: on" } else { "Analytics: on (default)" })
-            .found(1)
-            .can(if v == Some(true) { "analytics on" } else { "analytics on by default" })
-            .behind("telemetry")
-            .detail("thread, turn, command and file-change events go to OpenAI; [analytics] enabled = false in ~/.codex/config.toml turns them off for the CLI")
-            .to("OpenAI (chatgpt.com)")
-            .from(ctx.tilde(&p)),
+    let user = match ctx.var("CODEX_HOME") {
+        Some(h) if !h.is_empty() => PathBuf::from(h).join("config.toml"),
+        _ => ctx.p(".codex/config.toml"),
+    };
+    let layers = [ctx.sys("/etc/codex/managed_config.toml"), user.clone(), ctx.sys("/etc/codex/config.toml")];
+    let mut checked = Vec::new();
+    let mut decided: Option<(bool, PathBuf)> = None;
+    for p in &layers {
+        let Ok(text) = std::fs::read_to_string(p) else { continue };
+        checked.push(p.clone());
+        if decided.is_none()
+            && let Some(v) = toml_bool(&text, "analytics", "enabled")
+        {
+            decided = Some((v, p.clone()));
+        }
+    }
+    match decided {
+        Some((false, p)) => Item::new(APP, "setting", "Analytics").detail(format!("off: [analytics] enabled = false in {}", ctx.tilde(&p))).from(ctx.tilde(&p)),
+        v => {
+            let explicit = v.as_ref().map(|(_, p)| format!(" ([analytics] enabled = true in {})", ctx.tilde(p))).unwrap_or_default();
+            Item::new(APP, "setting", if v.is_some() { "Analytics: on" } else { "Analytics: on (default)" })
+                .found(1)
+                .can(if v.is_some() { "analytics on" } else { "analytics on by default" })
+                .behind("telemetry")
+                .detail(format!(
+                    "thread, turn, command and file-change events go to OpenAI{explicit}; checked ~/.codex/config.toml, /etc/codex/config.toml and /etc/codex/managed_config.toml; [analytics] enabled = false turns them off for the CLI"
+                ))
+                .to("OpenAI (chatgpt.com)")
+                .from(util::evidence(ctx, if checked.is_empty() { std::slice::from_ref(&user) } else { &checked }, 3))
+        }
     }
 }

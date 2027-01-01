@@ -15,6 +15,7 @@ mod store;
 mod sysproxy;
 mod trust;
 mod undo;
+mod upstream;
 mod views;
 mod writer;
 

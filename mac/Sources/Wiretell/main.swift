@@ -10,5 +10,8 @@ if launchArguments.shotDir != nil {
     MainActor.assumeIsolated {
         Store.shared = Store(path: launchArguments.dbPath ?? Arguments.defaultDB())
     }
-    WiretellApp.main()
+    let delegate = MainActor.assumeIsolated { AppDelegate() }
+    let app = NSApplication.shared
+    app.delegate = delegate
+    app.run()
 }

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 pub use diffs::scan_diffs;
 pub use files::FileIndex;
 pub use ident::{MachineFacts, scan_identifiers};
-pub use secrets::{mask_secret, scan_secrets};
+pub use secrets::{mask_secret, prefixed_rule, scan_secrets};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {

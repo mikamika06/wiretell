@@ -4,7 +4,6 @@ use crate::writer::Msg;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hudsucker::hyper::{Method, Request, Response, StatusCode};
-use hudsucker::rustls::crypto::aws_lc_rs;
 use hudsucker::tokio_tungstenite::tungstenite::Message;
 use hudsucker::{Body, HttpContext, HttpHandler, Proxy, RequestOrResponse, WebSocketContext, WebSocketHandler};
 use std::collections::HashMap;
@@ -378,7 +377,15 @@ pub async fn start_scoped(listener: TcpListener, tx: Sender<Msg>, gate: Option<G
     let proxy = Proxy::builder()
         .with_listener(listener)
         .with_ca(ca)
-        .with_rustls_connector(aws_lc_rs::default_provider())
+        .with_http_connector(
+            hyper_rustls::HttpsConnectorBuilder::new()
+                .with_tls_config(crate::upstream::tls_config()?)
+                .https_or_http()
+                .enable_http1()
+                .enable_http2()
+                .wrap_connector(crate::upstream::Connector::new(port)),
+        )
+        .with_websocket_connector(hudsucker::tokio_tungstenite::Connector::Rustls(Arc::new(crate::upstream::tls_config()?)))
         .with_http_handler(tap.clone())
         .with_websocket_handler(tap)
         .with_graceful_shutdown(async move {

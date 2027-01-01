@@ -10,6 +10,7 @@ const SIMPLE_MAGIC: u64 = 0xfcfb_6d1b_a772_5c30;
 const FCACHE_MAGIC: &[u8] = b"CLF\x03\x00\x9a\xb7\xe2";
 const UMBER_FLAG: &str = "4002574122";
 const BRIDGE: &str = "[remote-tools-device] connecting DO bridge with:";
+const SERVED: &str = "[remote-tools-device] served ";
 const GENERIC_TITLES: &[&str] = &[
     "", "claude", "new chat", "new conversation", "untitled", "settings", "projects", "recents", "chats", "artifacts", "login", "log in",
     "claude.ai", "home", "search", "code", "cowork", "library",
@@ -21,7 +22,7 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
         return vec![Item::new(APP, "beacon", "not installed").detail(format!("checked {}", ctx.tilde(&base)))];
     }
     let logs = read_logs(&ctx.p("Library/Logs/Claude"));
-    vec![sift(ctx, &base), device_check(ctx, &base, &logs), bridge(ctx, &logs)]
+    vec![sift(ctx, &base), device_check(ctx, &base, &logs), bridge(ctx, &logs), served(ctx, &logs)]
 }
 
 pub struct CacheEntry {
@@ -331,5 +332,52 @@ fn bridge(ctx: &Ctx, logs: &Logs) -> Item {
         .seen(first, last)
         .detail(detail)
         .to("Anthropic (claude.ai)")
+        .from(util::evidence(ctx, &paths, 3))
+}
+
+fn served(ctx: &Ctx, logs: &Logs) -> Item {
+    let mut by: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+    let mut first = None;
+    let mut last = None;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for (p, line) in logs.lines_with(SERVED) {
+        let s = String::from_utf8_lossy(line);
+        let Some((_, rest)) = s.split_once(SERVED) else { continue };
+        let tool: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+        if tool.is_empty() {
+            continue;
+        }
+        *by.entry(tool).or_default() += 1;
+        if let Some(t) = line_ts(line) {
+            first = Some(first.map_or(t, |f: f64| f.min(t)));
+            last = Some(last.map_or(t, |l: f64| l.max(t)));
+        }
+        if !paths.iter().any(|x| x == p) {
+            paths.push(p.to_path_buf());
+        }
+    }
+    let total: u64 = by.values().sum();
+    if total == 0 {
+        return Item::new(APP, "capability", "Tools the cloud ran on this Mac").detail("no served tool calls in the app logs").from(ctx.tilde(&ctx.p("Library/Logs/Claude")));
+    }
+    let mut list: Vec<(&String, &u64)> = by.iter().collect();
+    list.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    let counts = list.iter().map(|(t, n)| format!("{t} {}", num(**n))).collect::<Vec<_>>().join(", ");
+    let info = by.get("get_device_info").copied().unwrap_or(0);
+    let other = total - info;
+    let (title, sev) = if other == 0 {
+        (
+            format!("The cloud asked for this Mac's device info {} (device name, connected folders, home folder names); it called no file, shell or computer tools", plural(info, "time", "times")),
+            2,
+        )
+    } else {
+        (format!("The cloud ran tools on this Mac {}", plural(total, "time", "times")), 3)
+    };
+    Item::new(APP, "capability", title)
+        .found(sev)
+        .count(total)
+        .seen(first, last)
+        .detail(format!("served calls by tool: {counts}"))
+        .to("Anthropic (bridge.claudeusercontent.com)")
         .from(util::evidence(ctx, &paths, 3))
 }

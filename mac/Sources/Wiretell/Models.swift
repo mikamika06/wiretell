@@ -11,6 +11,18 @@ struct Offer: Hashable {
     let detail: String
 }
 
+struct CanDo: Hashable {
+    let app: String
+    let what: String
+
+    static func line(_ list: [CanDo], limit: Int = .max) -> String? {
+        guard !list.isEmpty else { return nil }
+        var names = list.prefix(limit).map { "\($0.app) (\($0.what))" }
+        if list.count > limit { names.append("+\(list.count - limit) more") }
+        return "\(Fmt.plural(list.count, "app")) can do more than you asked: " + names.joined(separator: ", ")
+    }
+}
+
 struct AppSummary: Identifiable, Hashable {
     var id: String { appId }
     let appId: String
@@ -52,7 +64,9 @@ struct AppSummary: Identifiable, Hashable {
     var otherTerms: [String] = []
     var neutralTerms: [String] = []
     var offers: [Offer] = []
+    var access: [Offer] = []
     var called: [String] = []
+    var deviceRuns = 0
     var signins: [String] = []
 
     init(appId: String) {
@@ -60,8 +74,23 @@ struct AppSummary: Identifiable, Hashable {
     }
 
     var hasFindings: Bool { secrets + files + diffs + identifiers > 0 }
-    var hasCapability: Bool { !offers.isEmpty || !called.isEmpty }
-    var sentUnasked: Bool { otherRequests > 0 || secrets > 0 || tlsCount > 0 || hasCapability }
+    var hasAccess: Bool { !offers.isEmpty || !access.isEmpty }
+    var ranTools: Bool { !called.isEmpty || deviceRuns > 0 }
+    var sentUnasked: Bool { otherRequests > 0 || secrets > 0 || tlsCount > 0 || ranTools }
+
+    func canDo(inList: Bool = false) -> String? {
+        var parts: [String] = []
+        if let o = topOffer {
+            if ranTools { parts.append(o.label) } else { parts.append(o.label + (inList ? ", none called" : " (none called)")) }
+        }
+        for a in access where !parts.contains(a.label) { parts.append(a.label) }
+        return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
+    }
+
+    var canDoDetail: String? {
+        let d = ([topOffer?.detail] + access.map(\.detail)).compactMap { $0 }.filter { !$0.isEmpty }
+        return d.isEmpty ? nil : d.joined(separator: "\n")
+    }
     var cantTell: Bool { shownRequests == 0 && !passHosts.isEmpty && !sentUnasked }
 
     var topOffer: Offer? {
@@ -102,13 +131,13 @@ struct Snapshot {
     var answerSecrets = 0
     var answerTls = 0
     var answerSecretsOnlyModel = false
-    var answerOffer: String?
     var answerCalled = 0
+    var canDo: [CanDo] = []
     var passHosts = 0
     var scan: ScanResult?
     var hasCaptures: Bool { !allApps.isEmpty }
     var liveCantTell: Bool { !answerYes && periodRequests == 0 && passHosts > 0 }
-    var answerYes: Bool { answerRequests > 0 || answerSecrets > 0 || answerTls > 0 || answerOffer != nil || answerCalled > 0 }
+    var answerYes: Bool { answerRequests > 0 || answerSecrets > 0 || answerTls > 0 || answerCalled > 0 }
     var periodRequests = 0
     var apps: [AppSummary] = []
     var allApps: [AppSummary] = []
@@ -139,12 +168,14 @@ struct FlowRow: Identifiable, Hashable {
     let fileCount: Int
     let sent: Int64
     let capabilityCount: Int
+    let accessCount: Int
 
     var intent: Intent { Intent.of(kind: kind) }
     var isPassthrough: Bool { kind == "passthrough" }
     var isOpaque: Bool { isTLSFailure || isPassthrough }
     var intentRank: Int { intent.rawValue }
-    var findingRank: Int { secretCount * 10000 + capabilityCount * 1000 + fileCount }
+    var ranTool: Bool { capabilityCount > 0 || kind == "device" }
+    var findingRank: Int { secretCount * 100000 + (ranTool ? 10000 : 0) + accessCount * 1000 + fileCount }
     var eventText: String { event ?? kind }
     var summaryText: String { summary ?? "" }
     var isTLSFailure: Bool { kind == "tls_fail" }
@@ -169,7 +200,8 @@ struct Finding: Identifiable, Hashable {
         case "diff": return "Diff"
         case "identifier": return "Identifier"
         case "signin": return "Sign-in"
-        case "capability": return "Tools"
+        case "capability": return "Tool run"
+        case "access": return "Access"
         default: return kind.capitalized
         }
     }
@@ -216,9 +248,41 @@ struct ScanItem: Identifiable, Hashable {
     let severity: Int
     let found: Bool
     let evidence: String?
+    var tone: String?
+    var canDoText: String?
 
-    var red: Bool { found && severity > 0 && kind != "info" && (!asked || kind == "secret") }
-    var counts: Bool { red && !["setting", "flag", "info"].contains(kind) }
+    static let amberKinds: Set<String> = ["access", "setting", "flag"]
+
+    var shade: String {
+        if let t = tone, ["red", "amber", "grey", "clean"].contains(t) { return t }
+        if !found { return "clean" }
+        if kind == "info" || severity == 0 || (asked && kind != "secret") { return "grey" }
+        return Self.amberKinds.contains(kind) ? "amber" : "red"
+    }
+    var red: Bool { shade == "red" }
+    var amber: Bool { shade == "amber" }
+    var counts: Bool { red }
+
+    var canDo: String {
+        if let c = canDoText, !c.isEmpty { return c }
+        if kind == "access", let n = detail.flatMap(Self.toolCount) { return "offers \(n) tools on this Mac to the cloud" }
+        let google = "Signed in with access to your Google "
+        if title.hasPrefix(google) { return title.dropFirst(google.count) + " scopes" }
+        for (key, text) in Self.canDoTexts where title.localizedCaseInsensitiveContains(key) { return text }
+        return title.lowercasedFirst
+    }
+
+    static let canDoTexts: [(String, String)] = [
+        ("remote-control", "remote-control device"), ("remote control", "remote-control device"),
+        ("code-diff upload switch", "diff upload switch cached on"), ("device check", "device check traces"),
+        ("usage statistics", "usage statistics on by default"), ("analytics", "analytics on by default"),
+        ("clearcut", "usage logging to Google"), ("privacy mode", "privacy mode off"),
+    ]
+
+    static func toolCount(_ s: String) -> Int? {
+        guard let r = s.range(of: #"(\d[\d,]*) tools"#, options: .regularExpression) else { return nil }
+        return Int(s[r].prefix { $0 != " " }.filter(\.isNumber))
+    }
 
     var head: String {
         guard let c = count, c > 1 else { return title }
@@ -252,6 +316,7 @@ struct ScanGroup: Identifiable {
     let found: [ScanItem]
     let clean: [ScanItem]
     var red: Bool { found.contains(where: \.red) }
+    var amber: Bool { found.contains(where: \.amber) }
     var counts: Bool { found.contains(where: \.counts) }
 
     var cleanLine: String {
@@ -271,22 +336,36 @@ struct ScanResult: Hashable {
     var sentApps: Int { Set(items.filter(\.counts).map(\.appId)).count }
     var keyLike: Int64 { items.filter { $0.found && $0.kind == "secret" }.compactMap(\.count).reduce(0, +) }
 
+    var canDo: [CanDo] {
+        var ids: [String] = []
+        for i in items where i.amber && !ids.contains(i.appId) { ids.append(i.appId) }
+        ids.sort { (Self.order.firstIndex(of: $0) ?? 99) < (Self.order.firstIndex(of: $1) ?? 99) }
+        return ids.map { id in
+            let mine = items.filter { $0.appId == id && $0.amber }
+            var what: [String] = []
+            for i in mine where !what.contains(i.canDo) { what.append(i.canDo) }
+            let app = mine.first?.app ?? id
+            return CanDo(app: app.hasSuffix(" (Codex)") ? String(app.dropLast(8)) : app, what: what.joined(separator: " \u{00B7} "))
+        }
+    }
+
     var groups: [ScanGroup] {
         var ids: [String] = []
         for i in items where !ids.contains(i.appId) { ids.append(i.appId) }
         let groups = ids.map { id -> ScanGroup in
             let mine = items.filter { $0.appId == id }
+            let rank = ["red": 0, "amber": 1]
             let found = mine.filter(\.found).sorted {
-                let a = ($0.asked && $0.kind != "secret") ? 1 : 0
-                let b = ($1.asked && $1.kind != "secret") ? 1 : 0
+                let a = rank[$0.shade] ?? 2
+                let b = rank[$1.shade] ?? 2
                 if a != b { return a < b }
                 return $0.severity > $1.severity
             }
             return ScanGroup(appId: id, app: mine.first?.app ?? id, found: found, clean: mine.filter { !$0.found })
         }
         return groups.sorted {
-            if $0.counts != $1.counts { return $0.counts }
             if $0.red != $1.red { return $0.red }
+            if $0.amber != $1.amber { return $0.amber }
             return (Self.order.firstIndex(of: $0.appId) ?? 99) < (Self.order.firstIndex(of: $1.appId) ?? 99)
         }
     }

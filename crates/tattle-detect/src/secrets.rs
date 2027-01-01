@@ -208,6 +208,12 @@ struct Cand {
     value: String,
 }
 
+pub fn prefixed_rule(rule: &str, value: &str) -> bool {
+    RULES.iter().zip(compiled()).any(|(r, c)| {
+        r.id == rule && r.check != UrlPass && !c.has_group && c.re.find(value).is_some_and(|m| m.start() == 0 && m.end() == value.len())
+    })
+}
+
 pub fn scan_secrets(text: &str) -> Vec<Finding> {
     let mut cands = Vec::new();
     let bytes = text.as_bytes();

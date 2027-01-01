@@ -12,7 +12,7 @@ struct MainView: View {
                 .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 320)
         } content: {
             FlowTableView(model: model)
-                .navigationSplitViewColumnWidth(min: 420, ideal: 600, max: 1000)
+                .navigationSplitViewColumnWidth(min: 420, ideal: 610, max: 1000)
         } detail: {
             DetailView(model: model.detail)
         }
@@ -151,29 +151,29 @@ struct FlowTableView: View {
             TableColumn("Time", value: \.ts) { r in
                 Text(Fmt.listTime(r.ts, now: model.store.now)).monospacedDigit().foregroundStyle(.secondary)
             }
-            .width(min: 84, ideal: 84, max: 120)
+            .width(min: 64, ideal: 80, max: 120)
             if model.showsAppColumn {
                 TableColumn("App", value: \.appName) { r in
                     Text(r.appName).lineLimit(1)
                 }
-                .width(min: 50, ideal: 86, max: 160)
+                .width(min: 50, ideal: 64, max: 160)
             }
             TableColumn("Host", value: \.host) { r in
                 Text(r.host).lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(r.isOpaque ? .secondary : .primary)
             }
-            .width(min: 90, ideal: 136)
+            .width(min: 80, ideal: 112)
             TableColumn("Sent", value: \.sent) { r in
                 Text(r.isOpaque ? "\u{2014}" : Fmt.size(r.sent))
                     .monospacedDigit()
                     .foregroundStyle(r.isOpaque ? .secondary : .primary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .width(min: 48, ideal: 60, max: 96)
+            .width(min: 48, ideal: 56, max: 96)
             TableColumn("Findings", value: \.findingRank) { r in
-                FindingBadge(secrets: r.secretCount, files: r.fileCount, tools: r.capabilityCount, notAsked: r.intent == .notAsked, compact: true)
+                FindingBadge(secrets: r.secretCount, files: r.fileCount, ran: r.ranTool, access: r.accessCount, notAsked: r.intent == .notAsked, compact: true)
             }
-            .width(min: 56, ideal: 66, max: 140)
+            .width(min: 52, ideal: 60, max: 140)
             TableColumn("Event", value: \.eventText) { r in
                 HStack(spacing: 5) {
                     Text(r.method == "WS" ? "ws \(r.eventText)" : r.eventText)
@@ -181,7 +181,7 @@ struct FlowTableView: View {
                 }
                 .lineLimit(1)
             }
-            .width(min: 100, ideal: 170)
+            .width(min: 90, ideal: 160)
         }
         .contextMenu(forSelectionType: FlowRow.ID.self) { ids in
             if let id = ids.first, let row = model.visible.first(where: { $0.id == id }) {

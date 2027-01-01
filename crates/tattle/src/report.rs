@@ -83,8 +83,8 @@ fn excerpt(view: &str, f: &FlowFinding, secrets: &[(usize, usize, String)]) -> O
 pub struct Report {
     pub title: String,
     pub headline: Vec<(Shade, String)>,
-    pub hosts: Vec<(String, i64, i64, String, Shade)>,
-    pub flows: Vec<(i64, String, String, String, String, String, String, String, i64)>,
+    pub hosts: Vec<(String, i64, i64, String, Shade, &'static str)>,
+    pub flows: Vec<(i64, String, String, String, String, String, String, String, i64, Shade)>,
     pub findings: Vec<(i64, String, String, Shade, String, String, Option<String>)>,
 }
 
@@ -104,6 +104,33 @@ impl Shade {
             Shade::Amber => "cando",
             Shade::Red => "unasked",
         }
+    }
+}
+
+fn shade_of(ink: views::Ink) -> Shade {
+    match ink {
+        views::Ink::Amber => Shade::Amber,
+        views::Ink::Red => Shade::Red,
+        views::Ink::Plain | views::Ink::Dim => Shade::Plain,
+    }
+}
+
+fn bucket_shade(bucket: &str) -> Shade {
+    match bucket {
+        "asked" => Shade::Grey,
+        "access" => Shade::Amber,
+        "red" => Shade::Red,
+        _ => Shade::Plain,
+    }
+}
+
+fn bucket_tag(bucket: &str) -> &'static str {
+    match bucket {
+        "asked" => "asked for",
+        "access" => "offers tools to the cloud",
+        "red" => "**not asked for**",
+        "unclassified" => "not classified",
+        _ => "app settings, flags and updates",
     }
 }
 
@@ -127,6 +154,10 @@ pub fn build(conn: &Connection, sid: i64) -> Result<Report> {
     let hs = views::hosts(conn, sid)?;
     let agg = views::findings_agg(conn, sid)?;
     let sp = views::split(conn, sid)?;
+    let access_flows: std::collections::HashSet<i64> = conn
+        .prepare("SELECT DISTINCT fi.flow_id FROM findings fi WHERE fi.session_id = ?1 AND fi.kind = 'access'")?
+        .query_map([sid], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
     let mut headline = vec![(
         Shade::Plain,
         format!(
@@ -138,38 +169,8 @@ pub fn build(conn: &Connection, sid: i64) -> Result<Report> {
         ),
     )];
     headline.push((Shade::Plain, format!("{n} requests · sent {} · received {}", human_bytes(sent as u64), human_bytes(recv as u64))));
-    let called = agg.iter().filter(|f| f.kind == "capability").count();
-    let yes = sp.unasked_n > 0 || sp.secrets > 0 || sp.tls > 0 || called > 0;
-    let mut why: Vec<String> = Vec::new();
-    if sp.unasked_n > 0 {
-        why.push(format!("{} request{} ({}) to {} host{}", sp.unasked_n, if sp.unasked_n == 1 { "" } else { "s" }, human_bytes(sp.unasked_bytes as u64), sp.unasked_hosts, if sp.unasked_hosts == 1 { "" } else { "s" }));
-    }
-    if sp.secrets > 0 {
-        why.push(format!("{} secret{}", sp.secrets, if sp.secrets == 1 { "" } else { "s" }));
-    }
-    if called > 0 {
-        why.push(format!("the cloud ran {} tool{} on this Mac", called, if called == 1 { "" } else { "s" }));
-    }
-    if sp.tls > 0 {
-        why.push(format!("{} connection{} it would not let wiretell read", sp.tls, if sp.tls == 1 { "" } else { "s" }));
-    }
-    headline.push(if yes {
-        (Shade::Red, format!("Sent anything you didn't ask for? Yes: {}", why.join(" · ")))
-    } else {
-        (Shade::Plain, "Sent anything you didn't ask for? No".to_string())
-    });
-    let num = |l: &str| l.split_whitespace().find_map(|w| w.parse::<i64>().ok()).unwrap_or(0);
-    let mut can: Vec<String> = Vec::new();
-    if let Some(f) = agg.iter().filter(|f| f.kind == "access" && f.label.starts_with("offers")).max_by_key(|f| num(&f.label)) {
-        can.push(if called > 0 { f.label.clone() } else { format!("{} (none called)", f.label) });
-    }
-    for f in agg.iter().filter(|f| f.kind == "access" && !f.label.starts_with("offers")) {
-        if !can.contains(&f.label) {
-            can.push(f.label.clone());
-        }
-    }
-    if !can.is_empty() {
-        headline.push((Shade::Amber, format!("Can do more than you asked: {}", can.join(" · "))));
+    for (ink, l) in views::verdict(conn, sid)? {
+        headline.push((shade_of(ink), l));
     }
     headline.push((Shade::Grey, format!("Asked for: {} model and connector requests · {}", sp.asked_n, human_bytes(sp.asked_bytes as u64))));
     let proj = project.clone().unwrap_or_default();
@@ -185,17 +186,24 @@ pub fn build(conn: &Connection, sid: i64) -> Result<Report> {
     if !diffs.is_empty() {
         headline.push((Shade::Grey, format!("Diffs in the model requests: {}", diffs.join(", "))));
     }
-    let secrets: Vec<String> = agg.iter().filter(|f| f.kind == "secret").map(|f| format!("{} {}", f.label, f.detail)).collect();
+    let secrets: Vec<String> = agg.iter().filter(|f| f.kind == "secret" && f.unasked_flows > 0).map(|f| format!("{} {}", f.label, f.detail)).collect();
     if !secrets.is_empty() {
-        headline.push((Shade::Red, format!("{} secret{} left the machine: {}", secrets.len(), if secrets.len() == 1 { "" } else { "s" }, secrets.join(", "))));
+        headline.push((Shade::Red, format!("{} secret{} in requests you didn't ask for: {}", secrets.len(), if secrets.len() == 1 { "" } else { "s" }, secrets.join(", "))));
     }
-    let ids: Vec<String> = agg.iter().filter(|f| f.kind == "identifier" && f.unasked_flows > 0).map(|f| f.label.trim_start_matches("your ").to_string()).collect();
+    let ids: Vec<String> = agg.iter().filter(|f| f.kind == "identifier" && f.red_flows > 0).map(|f| f.label.trim_start_matches("your ").to_string()).collect();
     if !ids.is_empty() {
         headline.push((Shade::Red, format!("Your identifiers in requests you didn't ask for: {}", ids.join(", "))));
     }
     let asked_ids: Vec<String> = agg.iter().filter(|f| f.kind == "identifier" && f.unasked_flows == 0).map(|f| f.label.trim_start_matches("your ").to_string()).collect();
     if !asked_ids.is_empty() {
         headline.push((Shade::Grey, format!("Your identifiers in the model requests: {}", asked_ids.join(", "))));
+    }
+    let own_ids: Vec<String> = agg.iter().filter(|f| f.kind == "identifier" && f.unasked_flows > 0 && f.red_flows == 0).map(|f| f.label.trim_start_matches("your ").to_string()).collect();
+    if !own_ids.is_empty() {
+        headline.push((Shade::Plain, format!("Your identifiers in the app's own requests: {}", own_ids.join(", "))));
+    }
+    for (ink, l) in views::buckets(conn, sid, &hs)? {
+        headline.push((shade_of(ink), l));
     }
     let rows = flows(conn, sid)?;
     let mut fl = Vec::new();
@@ -221,17 +229,18 @@ pub fn build(conn: &Connection, sid: i64) -> Result<Report> {
             r.status.map(|x| x.to_string()).unwrap_or_else(|| "-".into()),
             r.summary.clone(),
             ff.len() as i64,
+            if access_flows.contains(&r.id) { Shade::Amber } else { kind_shade(&r.kind) },
         ));
         for f in ff {
             let ex = excerpt(&r.view, &f, &secrets);
-            let sh = if f.kind == "signin" { Shade::Grey } else if f.kind == "access" { Shade::Amber } else if f.kind == "secret" || f.kind == "capability" || kind_shade(&r.kind) == Shade::Red { Shade::Red } else { Shade::Grey };
+            let sh = if f.kind == "signin" { Shade::Grey } else if f.kind == "access" { Shade::Amber } else if f.kind == "secret" || f.kind == "capability" || kind_shade(&r.kind) == Shade::Red { Shade::Red } else if kind_shade(&r.kind) == Shade::Plain { Shade::Plain } else { Shade::Grey };
             fd.push((r.id, f.kind.clone(), f.label.clone(), sh, f.detail.clone().unwrap_or_default(), f.rule.clone(), ex));
         }
     }
     Ok(Report {
         title: format!("wiretell report: {}", if cmd.chars().count() > 80 { format!("{}…", cmd.chars().take(79).collect::<String>()) } else { cmd }),
         headline,
-        hosts: hs.into_iter().map(|h| { let sh = if h.asked { Shade::Grey } else if h.neutral { Shade::Plain } else { Shade::Red }; (h.host, h.n, h.bytes, h.kinds, sh) }).collect(),
+        hosts: hs.into_iter().map(|h| { let sh = bucket_shade(&h.bucket); let tag = bucket_tag(&h.bucket); (h.host, h.n, h.bytes, h.kinds, sh, tag) }).collect(),
         flows: fl,
         findings: fd,
     })
@@ -255,13 +264,7 @@ pub fn markdown(r: &Report) -> String {
         }
     }
     let _ = writeln!(o, "\n## Hosts\n\n| Host | Requests | Sent | Kinds | |\n|---|---:|---:|---|---|");
-    for (h, n, b, k, sh) in &r.hosts {
-        let tag = match sh {
-            Shade::Grey => "asked for",
-            Shade::Amber => "can do more than asked",
-            Shade::Red => "**not asked for**",
-            Shade::Plain => "not asked for, expected",
-        };
+    for (h, n, b, k, _sh, tag) in &r.hosts {
         let _ = writeln!(o, "| {} | {} | {} | {} | {tag} |", md_cell(h), n, human_bytes(*b as u64), md_cell(k));
     }
     if !r.findings.is_empty() {
@@ -274,7 +277,7 @@ pub fn markdown(r: &Report) -> String {
         }
     }
     let _ = writeln!(o, "\n## Requests\n\n| # | Time | Kind | Method | Where | Sent | Status | What | Findings |\n|---:|---|---|---|---|---:|---|---|---:|");
-    for (id, t, k, m, w, s, st, summ, nf) in &r.flows {
+    for (id, t, k, m, w, s, st, summ, nf, _) in &r.flows {
         let _ = writeln!(o, "| {id} | {t} | {k} | {m} | {} | {s} | {st} | {} | {} |", md_cell(w), md_cell(summ), if *nf > 0 { nf.to_string() } else { String::new() });
     }
     let _ = writeln!(o, "\nMade by wiretell on this computer. Secrets are masked. Full request bodies: `wiretell show <#>`.");
@@ -306,7 +309,7 @@ pub fn html(r: &Report) -> String {
         let _ = write!(o, "<li class=\"{}\">{}</li>", sh.class(), esc(h));
     }
     let _ = write!(o, "</ul><h2>Hosts</h2><table><tr><th>Host</th><th>Requests</th><th>Sent</th><th>Kinds</th></tr>");
-    for (h, n, b, k, sh) in &r.hosts {
+    for (h, n, b, k, sh, _) in &r.hosts {
         let _ = write!(o, "<tr class=\"{}\"><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>", sh.class(), esc(h), n, human_bytes(*b as u64), esc(k));
     }
     let _ = write!(o, "</table>");
@@ -321,11 +324,11 @@ pub fn html(r: &Report) -> String {
         }
     }
     let _ = write!(o, "<h2>Requests</h2><table><tr><th>#</th><th>Time</th><th>Kind</th><th>Method</th><th>Where</th><th>Sent</th><th>Status</th><th>What</th><th></th></tr>");
-    for (id, t, k, m, w, s, st, summ, nf) in &r.flows {
+    for (id, t, k, m, w, s, st, summ, nf, sh) in &r.flows {
         let _ = write!(
             o,
             "<tr class=\"{}\"><td class=\"num\">{id}</td><td>{t}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"num\">{s}</td><td>{st}</td><td>{}</td><td class=\"num\">{}</td></tr>",
-            kind_shade(k).class(),
+            sh.class(),
             esc(k),
             esc(m),
             esc(w),

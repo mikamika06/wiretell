@@ -38,6 +38,7 @@ pub const APPS: &[(&str, &str)] = &[
 ];
 
 pub const AMBER_KINDS: &[&str] = &["access", "setting", "flag"];
+pub const INSIDE_KINDS: &[&str] = &["secret", "file"];
 
 #[derive(Clone, Debug, Default)]
 pub struct Item {
@@ -113,8 +114,11 @@ impl Item {
         if !self.found {
             return "clean";
         }
-        if self.kind == "info" || self.severity == 0 || (self.asked && self.kind != "secret") {
+        if self.kind == "info" || self.severity == 0 || (self.asked && !INSIDE_KINDS.contains(&self.kind)) {
             return "grey";
+        }
+        if self.asked {
+            return "red";
         }
         if let Some(t) = self.tone_override {
             return t;
@@ -122,7 +126,10 @@ impl Item {
         if AMBER_KINDS.contains(&self.kind) { "amber" } else { "red" }
     }
     pub fn counts(&self) -> bool {
-        self.tone() == "red"
+        self.tone() == "red" && !self.asked
+    }
+    pub fn inside(&self) -> bool {
+        self.tone() == "red" && self.asked
     }
 }
 
@@ -143,16 +150,25 @@ pub struct Ctx {
     pub apps: Vec<PathBuf>,
     pub path: Vec<PathBuf>,
     pub db: Option<PathBuf>,
+    pub system: PathBuf,
+    pub env: Vec<(String, String)>,
 }
 
 impl Ctx {
     pub fn new(home: PathBuf, since: Option<f64>, show_titles: bool, tmp: PathBuf) -> Ctx {
         let apps = vec![home.join("Applications")];
         let path = vec![home.join("bin")];
-        Ctx { home, since, show_titles, tmp, copies: AtomicUsize::new(0), progress: Progress::default(), apps, path, db: None }
+        let system = home.join("system-root");
+        Ctx { home, since, show_titles, tmp, copies: AtomicUsize::new(0), progress: Progress::default(), apps, path, db: None, system, env: Vec::new() }
     }
     pub fn p(&self, rel: &str) -> PathBuf {
         self.home.join(rel)
+    }
+    pub fn sys(&self, abs: &str) -> PathBuf {
+        self.system.join(abs.trim_start_matches('/'))
+    }
+    pub fn var(&self, name: &str) -> Option<&str> {
+        self.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
     pub fn tilde(&self, p: &Path) -> String {
         match p.strip_prefix(&self.home) {
@@ -262,26 +278,43 @@ pub fn can_do_line(items: &[Item]) -> Option<String> {
 }
 
 pub fn key_like(items: &[Item]) -> u64 {
-    items.iter().filter(|i| i.found && i.kind == "secret").filter_map(|i| i.count).sum()
+    items.iter().filter(|i| i.kind == "secret" && i.tone() == "red").filter_map(|i| i.count).sum()
+}
+
+pub fn possible_keys(items: &[Item]) -> u64 {
+    items.iter().filter(|i| i.kind == "secret" && i.found && i.tone() == "grey").filter_map(|i| i.count).sum()
+}
+
+pub fn inside(items: &[Item]) -> (u64, u64) {
+    let keys = items.iter().filter(|i| i.inside() && i.kind == "secret").filter_map(|i| i.count).sum();
+    let files = items.iter().filter(|i| i.inside() && i.kind == "file").filter_map(|i| i.count).sum();
+    (keys, files)
+}
+
+pub fn inside_clause(items: &[Item]) -> Option<String> {
+    let (keys, files) = inside(items);
+    let mut parts = Vec::new();
+    if keys > 0 {
+        parts.push(util::plural(keys, "key", "keys"));
+    }
+    if files > 0 {
+        parts.push(util::plural(files, "secret-looking file", "secret-looking files"));
+    }
+    (!parts.is_empty()).then(|| format!("{} inside what you asked for", parts.join(" and ")))
 }
 
 pub fn answer_line(items: &[Item]) -> (bool, String) {
     let sent = apps_sent(items);
-    if sent.is_empty() {
-        return (false, format!("No: nothing you didn't ask for was found in {} apps", APPS.len()));
+    let mut line = if sent.is_empty() {
+        format!("No: nothing you didn't ask for was found in {} apps", APPS.len())
+    } else {
+        let names: Vec<&str> = sent.iter().map(|n| short_name(n)).collect();
+        format!("Yes: {} of {} apps sent things you didn't ask for ({})", sent.len(), APPS.len(), names.join(", "))
+    };
+    if let Some(c) = inside_clause(items) {
+        line.push_str(&format!(" · {c}"));
     }
-    let names: Vec<&str> = sent.iter().map(|n| short_name(n)).collect();
-    let mut line = format!(
-        "Yes: {} of {} apps sent things you didn't ask for ({})",
-        sent.len(),
-        APPS.len(),
-        names.join(", ")
-    );
-    let keys = key_like(items);
-    if keys > 0 {
-        line.push_str(&format!(" · {}", util::plural(keys, "key-like string", "key-like strings")));
-    }
-    (true, line)
+    (!sent.is_empty(), line)
 }
 
 pub fn versions(ctx: &Ctx) -> Vec<(&'static str, Option<String>)> {
@@ -309,11 +342,13 @@ pub fn run(opts: Opts) -> Result<i32> {
     let started_at = store::now();
     let since = (!opts.all).then(|| started_at - opts.days as f64 * 86400.0);
     let tmp = std::env::temp_dir().join(format!("wiretell-scan-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp)?;
+    home::private_dir(&tmp)?;
     let mut ctx = Ctx::new(home::user_home(), since, opts.show_titles, tmp.clone());
     ctx.apps = vec![PathBuf::from("/Applications"), ctx.p("Applications")];
     ctx.path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     ctx.db = Some(home::db());
+    ctx.system = PathBuf::from("/");
+    ctx.env = std::env::vars().filter(|(k, _)| util::WATCHED_ENV.contains(&k.as_str())).collect();
     let done = AtomicBool::new(false);
     let items = std::thread::scope(|s| {
         let show = std::io::stderr().is_terminal();
@@ -416,6 +451,8 @@ fn to_json(items: &[Item], secs: f64, ctx: &Ctx, show_titles: bool, vers: &[(&st
         "can_do": can_do_line(items),
         "apps_can_do": apps_can_do(items).iter().map(|(app, what)| json!({"app": app, "what": what})).collect::<Vec<_>>(),
         "key_like_strings": key_like(items),
+        "possible_key_like_strings": possible_keys(items),
+        "inside_asked": {"keys": inside(items).0, "files": inside(items).1},
         "versions": vers.iter().filter_map(|(id, v)| v.as_ref().map(|v| (id.to_string(), json!(v)))).collect::<serde_json::Map<String, Value>>(),
         "items": rows,
     })

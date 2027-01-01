@@ -161,7 +161,7 @@ enum TextRender {
         }
 
         var ranges: [Int64: NSRange] = [:]
-        let order: [String: Int] = ["capability": -1, "identifier": 0, "file": 1, "diff": 1, "signin": 2, "secret": 3]
+        let order: [String: Int] = ["capability": -1, "access": -1, "identifier": 0, "file": 1, "diff": 1, "signin": 2, "secret": 3]
         for s in spans.sorted(by: { (order[$0.finding.kind] ?? 0) < (order[$1.finding.kind] ?? 0) }) {
             let a = mapped(s.start)
             let b = mapped(s.end)

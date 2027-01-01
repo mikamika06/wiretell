@@ -6,17 +6,17 @@ VERSION="${1:-}"
 [ -n "$VERSION" ] || die "usage: packaging/build-macos.sh <version>"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 
-mkdir -p "$DIST" "$REPO/target/universal/release"
+mkdir -p "$DIST" "$CARGO_TARGET_DIR/universal/release"
 cd "$REPO"
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
   need_target "$t"
   locked cargo build --release -p wiretell --target "$t" -j8
 done
 
-UNI="$REPO/target/universal/release/wiretell"
+UNI="$CARGO_TARGET_DIR/universal/release/wiretell"
 lipo -create -output "$UNI" \
-  "$REPO/target/aarch64-apple-darwin/release/wiretell" \
-  "$REPO/target/x86_64-apple-darwin/release/wiretell"
+  "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/wiretell" \
+  "$CARGO_TARGET_DIR/x86_64-apple-darwin/release/wiretell"
 codesign --force --sign - "$UNI"
 lipo -archs "$UNI" | grep -q x86_64 || die "universal binary lacks x86_64"
 lipo -archs "$UNI" | grep -q arm64 || die "universal binary lacks arm64"

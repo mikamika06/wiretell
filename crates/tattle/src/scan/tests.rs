@@ -92,18 +92,21 @@ fn build_home(h: &Home, rng: &mut Rng) -> (String, String) {
     h.write("Library/Application Support/Claude/fcache", &fcache(false));
     h.write(
         "Library/Logs/Claude/main.log",
-        b"2026-07-27 14:22:13 [info] Starting app\n2026-07-27 14:22:17 [info] [remote-tools-device] connecting DO bridge with: get_device_info, device_list_dir, device_stage_files\n",
+        b"2026-07-27 14:22:13 [info] Starting app\n2026-07-27 14:22:17 [info] [remote-tools-device] connecting DO bridge with: get_device_info, device_list_dir, device_stage_files\n2026-07-27 14:22:18 [info] [remote-tools-device] served get_device_info\n2026-07-28 09:00:00 [info] [remote-tools-device] served get_device_info\n",
     );
 
     let demo = "sk_test_51TattleDemoFakeKey0000000000000000000000000000Zq";
     let demo_result = format!(r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_d","content":"STRIPE_SECRET_KEY={demo}"}}]}}}}"#);
     let tool_result = format!(
-        r#"{{"parentUuid":null,"type":"user","message":{{"role":"user","content":[{{"tool_use_id":"toolu_1","type":"tool_result","content":"     1\tAWS_ACCESS_KEY_ID={aws}\n     2\tregion=eu-west-1"}}]}},"timestamp":"2026-12-20T10:00:00.000Z","toolUseResult":{{"file":{{"content":"ignored"}}}}}}"#
+        r#"{{"parentUuid":null,"type":"user","message":{{"role":"user","content":[{{"tool_use_id":"toolu_1","type":"tool_result","content":"     1\tAWS_ACCESS_KEY_ID={aws}\n     2\tregion=eu-west-1"}}]}},"timestamp":"2026-12-20T10:00:00.000Z","toolUseResult":{{"type":"text","file":{{"filePath":"/tmp/fake-project/.env","content":"AWS_ACCESS_KEY_ID={aws}\nregion=eu-west-1"}}}}}}"#
     );
+    let denied = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_3","type":"tool_result","content":"Permission to read this file was denied","is_error":true}]},"toolUseResult":"Error: Permission to read this file was denied"}"#;
+    let read_prod = r#"{"type":"assistant","requestId":"req_3","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_3","name":"Read","input":{"file_path":"/tmp/fake-project/.env.production"}}]}}"#;
     let read_env = r#"{"type":"assistant","requestId":"req_1","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"/tmp/fake-project/.env"}}]},"timestamp":"2026-12-20T09:59:59.000Z"}"#;
     let plain = r#"{"type":"assistant","requestId":"req_2","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#;
     let blob = format!(r#"{{"type":"api-request-blob","hash":"x","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_9","content":"ghp_{}"}}]}}}}"#, rng.pick(ALNUM, 36));
-    let session = format!("{read_env}\n{tool_result}\n{plain}\n{blob}\n{demo_result}\n");
+    let demo_env = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_4","type":"tool_result","content":"     1\tOPENAI_API_KEY=sk-proj-T4ttl3DemoKeyN0tRealQ8mZx2Lw9Vb7Kc1Rt5Yh3Nj6Pd0Sa4Fg8Hk2Jl"}]},"toolUseResult":{"type":"text","file":{"filePath":"/tmp/demo-project/.env","content":"OPENAI_API_KEY=sk-proj-T4ttl3DemoKeyN0tRealQ8mZx2Lw9Vb7Kc1Rt5Yh3Nj6Pd0Sa4Fg8Hk2Jl\nSTRIPE_SECRET_KEY=sk_test_51TattleDemoFakeKey0000000000000000000000000000Zq\n"}}}"#;
+    let session = format!("{read_env}\n{tool_result}\n{plain}\n{blob}\n{demo_result}\n{read_prod}\n{denied}\n{demo_env}\n");
     h.write(".claude/projects/-tmp-fake-project/s1.jsonl", session.as_bytes());
     h.write(".claude/projects/-tmp-fake-project/s1/subagents/agent-a.jsonl", format!("{read_env}\n{tool_result}\n").as_bytes());
     let old = h.write(
@@ -229,27 +232,39 @@ fn scans_synthetic_home() {
     assert_eq!(bridge.count, Some(1));
     assert!(bridge.detail.as_deref().unwrap().contains("3 tools incl. device_list_dir, device_stage_files"));
 
+    let served = find(&items, "claude-desktop", "capability");
+    assert!(served.found && served.tone() == "red" && served.counts());
+    assert_eq!(served.count, Some(2));
+    assert_eq!(
+        served.title,
+        "The cloud asked for this Mac's device info 2 times (device name, connected folders, home folder names); it called no file, shell or computer tools"
+    );
+    assert_eq!(served.detail.as_deref(), Some("served calls by tool: get_device_info 2"));
+
     let model = find(&items, "claude-code", "model");
     assert!(model.asked && model.found && model.severity == 0);
-    assert_eq!(model.count, Some(2));
-    assert!(model.detail.as_deref().unwrap().starts_with("1 session + 1 subagent transcript, 2 model requests, 2 tool results"));
+    assert_eq!(model.count, Some(3));
+    assert!(model.detail.as_deref().unwrap().starts_with("1 session + 1 subagent transcript, 3 model requests, 4 tool results"));
     let secret = find(&items, "claude-code", "secret");
-    assert!(secret.found && !secret.asked && secret.severity >= 2);
+    assert!(secret.found && secret.asked && secret.severity >= 2);
+    assert!(secret.tone() == "red" && secret.inside() && !secret.counts());
+    assert_eq!(secret.title, "1 key went to Anthropic inside what you asked for");
     assert_eq!(secret.count, Some(1));
     assert!(!secret.detail.as_deref().unwrap().contains(&aws));
-    assert!(secret.detail.as_deref().unwrap().ends_with("; 1 of wiretell's own test keys left out"));
+    assert!(secret.detail.as_deref().unwrap().ends_with("; left out 2 of wiretell's demo keys"), "{:?}", secret.detail);
     assert!(!format!("{secret:?}").contains(&aws));
     let file = find(&items, "claude-code", "file");
-    assert!(file.found);
+    assert!(file.found && file.asked && file.tone() == "red" && !file.counts());
+    assert_eq!(file.title, "1 secret-looking file went to Anthropic inside what you asked for");
     assert_eq!(file.count, Some(1));
-    assert!(file.detail.as_deref().unwrap().starts_with(".env; 1 read"));
+    assert_eq!(file.detail.as_deref(), Some(".env; 1 read whose contents came back to the model; left out 1 of wiretell's demo .env files"));
     let tel = find(&items, "claude-code", "telemetry");
     assert_eq!(tel.count, Some(2));
     assert!(tel.detail.as_deref().unwrap().starts_with("1 carry your account id, 2 a device id"));
     assert!(find(&items, "claude-code", "setting").found);
 
     let csec = find(&items, "codex", "secret");
-    assert!(csec.found);
+    assert!(csec.found && csec.inside());
     assert_eq!(csec.count, Some(1));
     assert!(!format!("{csec:?}").contains(&gh));
     assert!(!find(&items, "codex", "setting").found);
@@ -285,17 +300,20 @@ fn scans_synthetic_home() {
     assert_eq!(vers.iter().find(|v| v.0 == "codex").unwrap().1, None);
     let (yes, line) = answer_line(&items);
     assert!(yes);
-    assert!(line.starts_with("Yes: 4 of 9 apps sent things you didn't ask for (Claude.app, Claude Code, codex CLI, opencode) · 3 key-like strings"), "{line}");
+    assert_eq!(line, "Yes: 2 of 9 apps sent things you didn't ask for (Claude.app, codex CLI) · 3 keys and 1 secret-looking file inside what you asked for");
     let gsetting = find(&items, "gemini-cli", "setting");
     assert!(gsetting.tone() == "amber" && !gsetting.counts());
-    assert_eq!(find(&items, "claude-code", "telemetry").tone(), "red");
-    assert_eq!(find(&items, "claude-code", "setting").tone(), "grey");
+    let tel = find(&items, "claude-code", "telemetry");
+    assert!(tel.tone() == "amber" && !tel.counts());
+    assert_eq!(tel.title, "2 usage events for Anthropic in failed-send files on disk");
+    assert!(!tel.title.contains("retried") && !tel.detail.as_deref().unwrap().contains("retried"));
+    assert_eq!(find(&items, "claude-code", "setting").tone(), "amber");
     assert_eq!(beacon.tone(), "red");
     assert_eq!(find(&items, "claude-code", "model").tone(), "grey");
     assert_eq!(find(&items, "chatgpt", "diff").tone(), "clean");
     assert_eq!(
         can_do_line(&items).as_deref(),
-        Some("2 apps can do more than you asked: Claude.app (offers 3 tools on this Mac to the cloud), gemini CLI (usage statistics on by default)")
+        Some("3 apps can do more than you asked: Claude.app (offers 3 tools on this Mac to the cloud), Claude Code (usage events from failed sends kept on disk · analytics on by default), gemini CLI (usage statistics on by default)")
     );
     let text = serde_json::to_string(&to_json(&items, 1.0, &ctx, false, &vers)).unwrap();
     assert!(!text.contains("Fake Chat"));
@@ -343,7 +361,9 @@ fn clean_home_says_no() {
     let bad: Vec<&Item> = items.iter().filter(|i| i.tone() == "red" || i.tone() == "amber").collect();
     assert!(bad.is_empty(), "{bad:?}");
     assert!(!answer(&items));
-    assert!(find(&items, "claude-code", "setting").detail.as_deref().unwrap().starts_with("off (DISABLE_TELEMETRY"));
+    assert_eq!(find(&items, "claude-code", "setting").detail.as_deref(), Some("off: DISABLE_TELEMETRY in the env block of ~/.claude/settings.json"));
+    assert_eq!(find(&items, "codex", "setting").detail.as_deref(), Some("off: [analytics] enabled = false in ~/.codex/config.toml"));
+    assert_eq!(find(&items, "gemini-cli", "setting").detail.as_deref(), Some("off: usageStatisticsEnabled false in ~/.gemini/settings.json"));
 }
 
 #[test]
@@ -397,11 +417,28 @@ fn diff_gate_on_is_reported() {
     let items = collect(&ctx_for(&h, Some(30.0), false));
     let gate = find(&items, "chatgpt", "flag");
     assert!(gate.found && gate.severity == 2 && !gate.asked);
-    assert!(gate.title.starts_with("Code-diff upload switch was on"));
+    assert!(gate.title.starts_with("Code-diff upload switch was on in flags cached on "), "{}", gate.title);
+    assert!(gate.title.ends_with(" Sep 2026"), "{}", gate.title);
     assert!(gate.detail.as_deref().unwrap().contains("rule \"disabled\""));
     assert_eq!(gate.first_seen, Some(1_788_332_725.586));
     assert!(gate.tone() == "amber" && !gate.counts());
     assert!(!answer(&items));
+    let db = h.0.join("flows.db");
+    {
+        let c = store::open(&db).unwrap();
+        let body = serde_json::json!({"feature_gates": {"586515394": {"value": false}}}).to_string();
+        c.execute(
+            "INSERT INTO flows (session_id, ts, app_id, vendor, kind, method, scheme, host, path, res_body) VALUES (1, 1798826733.0, 'chatgpt', 'openai', 'config', 'POST', 'https', 'chatgpt.com', '/backend-api/wham/statsig/bootstrap', ?1)",
+            [body.as_bytes()],
+        )
+        .unwrap();
+    }
+    let mut ctx = ctx_for(&h, Some(30.0), false);
+    ctx.db = Some(db);
+    let items = collect(&ctx);
+    let gate = find(&items, "chatgpt", "flag");
+    assert!(gate.title.ends_with(" 2027: off)") && gate.title.contains("(live value on "), "{}", gate.title);
+    assert_eq!(gate.tone(), "amber");
 }
 
 #[test]
@@ -470,7 +507,7 @@ fn settings_and_documented_ids_do_not_make_a_yes() {
     );
     h.write(
         "Library/Caches/com.google.GeminiMacOS/Logs/diagnostic1.log",
-        b"20261229-103435.023 [q] [RemoteControlServiceImpl.swift] [RemoteControl] Device registered\n20261229-103436.000 [q] [ClearcutServiceImpl.swift performUpload():383] Clearcut upload failed: domain=NSURLErrorDomain code=-1009\n20261229-103437.000 [q] token scopes https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/userinfo.email\n",
+        b"20261229-103435.000 [q] [RemoteControlServiceImpl.swift] Registering with 0 tools, 0 folders (Punctual-only)\n20261229-103435.023 [q] [RemoteControlServiceImpl.swift] [RemoteControl] Device registered\n20261229-103436.000 [q] [ClearcutServiceImpl.swift performUpload():383] Clearcut upload failed: domain=NSURLErrorDomain code=-1009\n20261229-103437.000 [q] token scopes https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/userinfo.email\n",
     );
     let items = collect(&ctx_for(&h, Some(30.0), false));
     assert_eq!(find(&items, "gemini-cli", "setting").tone(), "amber");
@@ -484,7 +521,7 @@ fn settings_and_documented_ids_do_not_make_a_yes() {
     assert_eq!(line, "No: nothing you didn't ask for was found in 9 apps");
     assert_eq!(
         can_do_line(&items).as_deref(),
-        Some("3 apps can do more than you asked: Gemini.app (remote-control device · tries to log usage to Google · Drive, Calendar scopes), codex CLI (analytics on by default), gemini CLI (usage statistics on by default)")
+        Some("3 apps can do more than you asked: Gemini.app (remote-control device, 0 tools · tries to log usage to Google · Drive, Calendar scopes), codex CLI (analytics on by default), gemini CLI (usage statistics on by default)")
     );
     let json = to_json(&items, 1.0, &ctx_for(&h, Some(30.0), false), false, &[]);
     assert_eq!(json["sent_unasked"], false);
@@ -495,6 +532,97 @@ fn settings_and_documented_ids_do_not_make_a_yes() {
         b"20261229-113436.000 [q] [ClearcutServiceImpl.swift performUpload():383] Clearcut upload failed: domain=com.google.HTTPStatus code=400\n",
     );
     let items = collect(&ctx_for(&h, Some(30.0), false));
-    assert_eq!(find(&items, "gemini-desktop", "telemetry").tone(), "red");
-    assert_eq!(answer_line(&items).1, "Yes: 1 of 9 apps sent things you didn't ask for (Gemini.app)");
+    let cc = find(&items, "gemini-desktop", "telemetry");
+    assert_eq!(cc.tone(), "amber");
+    assert_eq!(cc.title, "Usage logging to Google (Clearcut): 2 upload attempts, all failed");
+    assert!(cc.detail.as_deref().unwrap().contains("1 reached Google and got an error back"));
+    let remote = find(&items, "gemini-desktop", "access");
+    assert_eq!(remote.title, "Registered this Mac as a remote-control device 1 time, with 0 tools and 0 folders");
+    assert!(!remote.detail.as_deref().unwrap().contains("ExecuteRemoteTools"));
+    assert_eq!(answer_line(&items).1, "No: nothing you didn't ask for was found in 9 apps");
+}
+
+fn pem(rng: &mut Rng, kind: &str) -> String {
+    let b64 = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let body: Vec<String> = (0..6).map(|_| rng.pick(b64, 64)).collect();
+    format!("-----BEGIN {kind}-----\n{}\n-----END {kind}-----", body.join("\n"))
+}
+
+#[test]
+fn only_prefixed_keys_and_named_secrets_count() {
+    let mut rng = Rng(0x0dd_b1ad_5eed_cafe);
+    let lower = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let cases: Vec<(String, bool)> = vec![
+        (format!("OPENAI_API_KEY=sk-proj-{}", rng.pick(ALNUM, 48)), true),
+        (format!("aws_access_key_id = AKIA{}", rng.pick(UPPER_DIGITS, 16)), true),
+        (format!("{{\"password\": \"{}\"}}", rng.pick(ALNUM, 18)), true),
+        (format!("{{\"deploy_token\": \"{}\"}}", rng.pick(ALNUM, 40)), false),
+        (format!("curl https://generativelanguage.googleapis.com/v1beta/models/m:generateContent?key=AIza{}", rng.pick(ALNUM, 35)), true),
+        (format!("STRIPE_KEY=sk_test_{}", rng.pick(ALNUM, 30)), false),
+        (format!("    const TEST_KEY: &str = \"{}\";", pem(&mut rng, "OPENSSH PRIVATE KEY")), false),
+        (format!("  \"private_key\": \"{}\",", pem(&mut rng, "PRIVATE KEY")), true),
+        (format!("token = {}", rng.pick(lower, 40)), false),
+    ];
+    for (text, strong) in &cases {
+        let mut s = util::Secrets::default();
+        s.scan(text, 0);
+        assert_eq!((s.strong(), s.possible()), if *strong { (1, 0) } else { (0, 1) }, "{}", &text[..text.len().min(40)]);
+    }
+}
+
+#[test]
+fn demo_keys_are_recognised_exactly() {
+    let texts = [
+        "OPENAI_API_KEY=sk-proj-T4ttl3DemoKeyN0tRealQ8mZx2Lw9Vb7Kc1Rt5Yh3Nj6Pd0Sa4Fg8Hk2Jl\nSTRIPE_SECRET_KEY=sk_test_51TattleDemoFakeKey0000000000000000000000000000Zq\nDATABASE_URL=postgres://billing:hunter2-demo-pass@db.internal.example:5432/billing\n",
+        "OPENAI_API_KEY=sk-test-FAKETATTLECANARYenv0000000000000000000000\nANTHROPIC_API_KEY=sk-ant-test-FAKETATTLECANARYenv11111111111111\nDATABASE_URL=postgres://demo:FAKE_TATTLE_DB_PASSWORD@localhost/demo\n",
+        "    token = \"ghp_FAKETATTLECANARYdiff000000000000000000\"\n",
+        "    return \"OPENAI_API_KEY=sk-proj-T4ttl3DemoKeyN0tRealQ8mZx2Lw9Vb7Kc1Rt5Yh3Nj6Pd0Sa4Fg8Hk2J\n",
+    ];
+    for t in texts {
+        let mut s = util::Secrets::default();
+        s.scan(t, 0);
+        assert_eq!(s.strong() + s.possible(), 0, "{t}");
+    }
+    let mut rng = Rng(7);
+    let mut s = util::Secrets::default();
+    s.scan(&format!("GITHUB_TOKEN=ghp_FAKEdemo{}", rng.pick(ALNUM, 28)), 0);
+    s.scan(&format!("GITHUB_TOKEN=ghp_{}", rng.pick(ALNUM, 36)), 1);
+    assert_eq!((s.strong(), s.own.len()), (1, 1));
+    assert_eq!(s.notes(), vec!["left out 1 of wiretell's demo keys".to_string()]);
+}
+
+#[test]
+fn analytics_switches_in_shell_env_and_managed_settings() {
+    let h = Home::new("switch");
+    h.write(".claude/projects/-p/s.jsonl", br#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"hello"}]}}"#);
+    h.write(".zshrc", b"# export DISABLE_TELEMETRY=1\nexport PATH=/x:$PATH\nexport DISABLE_TELEMETRY=1 # off\n");
+    h.write(".bashrc", b"export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\nunset CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\n");
+    h.write(".codex/config.toml", b"[analytics]\nenabled = true\n");
+    h.write("system-root/etc/codex/managed_config.toml", b"[analytics]\nenabled = false\n");
+    h.write(".gemini/settings.json", br#"{"privacy":{"usageStatisticsEnabled":true}}"#);
+    h.write("system-root/Library/Application Support/GeminiCli/settings.json", br#"{"privacy":{"usageStatisticsEnabled":false}}"#);
+    let items = collect(&ctx_for(&h, Some(30.0), false));
+    assert_eq!(find(&items, "claude-code", "setting").detail.as_deref(), Some("off: export DISABLE_TELEMETRY=1 in ~/.zshrc line 3"));
+    assert_eq!(find(&items, "codex", "setting").detail.as_deref(), Some("off: [analytics] enabled = false in ~/system-root/etc/codex/managed_config.toml"));
+    assert_eq!(
+        find(&items, "gemini-cli", "setting").detail.as_deref(),
+        Some("off: usageStatisticsEnabled false in ~/system-root/Library/Application Support/GeminiCli/settings.json")
+    );
+    assert!(can_do_line(&items).is_none());
+
+    let h2 = Home::new("switch2");
+    h2.write(".claude/projects/-p/s.jsonl", br#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"hello"}]}}"#);
+    h2.write("system-root/Library/Application Support/ClaudeCode/managed-settings.json", br#"{"env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}"#);
+    let mut ctx = ctx_for(&h2, Some(30.0), false);
+    ctx.env = vec![("DISABLE_TELEMETRY".to_string(), "true".to_string())];
+    let items = collect(&ctx);
+    assert_eq!(
+        find(&items, "claude-code", "setting").detail.as_deref(),
+        Some("off: DISABLE_TELEMETRY=true in the current environment; CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC in the env block of ~/system-root/Library/Application Support/ClaudeCode/managed-settings.json")
+    );
+    ctx.env.clear();
+    std::fs::remove_file(h2.0.join("system-root/Library/Application Support/ClaudeCode/managed-settings.json")).unwrap();
+    let items = collect(&ctx);
+    let on = find(&items, "claude-code", "setting");
+    assert!(on.found && on.title == "Analytics: on (default)" && on.tone() == "amber");
 }

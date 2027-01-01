@@ -1,3 +1,4 @@
+import atexit
 import concurrent.futures as cf
 import datetime
 import os
@@ -27,6 +28,15 @@ UP_URL = "https://speed.cloudflare.com/__up"
 N = 200
 
 work = pathlib.Path(tempfile.mkdtemp())
+
+
+def cleanup():
+    shutil.rmtree(work, ignore_errors=True)
+    for name in ("flows.db", "flows.db-wal", "flows.db-shm"):
+        (home / name).unlink(missing_ok=True)
+
+
+atexit.register(cleanup)
 binary = work / "wiretell"
 shutil.copy2(built, binary)
 project = work / "project"
@@ -337,5 +347,4 @@ Wall time over 30 runs, milliseconds, CA already created.
 | `wiretell run --quiet /usr/bin/true` | {statistics.median(t_run):.1f} | {pct(t_run, 95):.1f} |
 """
 out_md.write_text(md)
-shutil.rmtree(work)
 print(md)

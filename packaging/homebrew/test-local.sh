@@ -34,6 +34,10 @@ brew trust "$TAP" >/dev/null 2>&1 || true
 tapdir="$(brew --repository "$TAP")"
 mkdir -p "$tapdir/Formula" "$tapdir/Casks"
 
+cp "$REPO/packaging/homebrew/wiretell.rb" "$tapdir/Formula/wiretell.rb"
+cp "$REPO/packaging/homebrew/Casks/wiretell.rb" "$tapdir/Casks/wiretell.rb"
+brew style "$tapdir/Formula/wiretell.rb" "$tapdir/Casks/wiretell.rb" || die "brew style failed"
+
 cli_sha="$(shasum -a 256 "$CLI" | cut -d' ' -f1)"
 sed -E \
   -e "s|url \"[^\"]*macos-universal.tar.gz\"|url \"file://$CLI\"|" \
@@ -79,9 +83,12 @@ if [ -f "$APP" ]; then
   app_sha="$(shasum -a 256 "$APP" | cut -d' ' -f1)"
   sed -E \
     -e "s|url \"[^\"]*\"|url \"file://$APP\"|" \
+    -e 's|args: *\["undo"\]|args:         ["where"]|' \
+    -e 's|"dev.wiretell.app"|"dev.wiretell.test-none"|' \
     -e "s|^( *sha256 )\"[^\"]*\"|\1\"$app_sha\"|" \
     -e "s|^( *version )\"[^\"]*\"|\1\"$VERSION\"|" \
     "$REPO/packaging/homebrew/Casks/wiretell.rb" > "$tapdir/Casks/wiretell.rb"
+  grep -q '\["where"\]' "$tapdir/Casks/wiretell.rb" || die "the test cask would run the real undo; stopping"
   [ ! -e "$work/apps/Wiretell.app" ] || die "unexpected app in temp dir"
   mkdir "$work/apps"
   link="$(brew --prefix)/bin/wiretell"
@@ -100,8 +107,12 @@ if [ -f "$APP" ]; then
     WIRETELL_HOME="$work/cask-home" "$link" run curl -s https://example.com -o /dev/null
     WIRETELL_HOME="$work/cask-home" "$link" log | grep example.com
   fi
-  brew uninstall --cask "$TAP/wiretell"
+  brew uninstall --cask "$TAP/wiretell" 2>&1 | tee "$work/uninstall.log"
   cask_installed=""
+  if [ -x "$CARGO_TARGET_DIR/universal/release/wiretell" ]; then
+    grep -q '^database ' "$work/uninstall.log" || die "the uninstall script did not run before the app was removed"
+    echo "uninstall script ran (with 'where' in place of 'undo')"
+  fi
   [ ! -e "$link" ] && [ ! -L "$link" ] || die "cask uninstall left $link behind"
   [ ! -e "$work/apps/Wiretell.app" ] || die "cask uninstall left the app behind"
   echo "PASS: cask"

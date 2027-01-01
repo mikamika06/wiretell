@@ -26,8 +26,6 @@ impl Seen {
 
 struct Finders {
     tool_result: Finder<'static>,
-    tool_use: Finder<'static>,
-    file_path: Finder<'static>,
     request: Finder<'static>,
     ts: Finder<'static>,
     blob: Finder<'static>,
@@ -37,8 +35,6 @@ impl Finders {
     fn new() -> Finders {
         Finders {
             tool_result: Finder::new(b"\"tool_result\""),
-            tool_use: Finder::new(b"\"tool_use\""),
-            file_path: Finder::new(b"\"file_path\""),
             request: Finder::new(b"\"requestId\":\""),
             ts: Finder::new(b"\"timestamp\":\""),
             blob: Finder::new(b"\"type\":\"api-request-blob\""),
@@ -53,6 +49,7 @@ struct Local {
     tool_bytes: u64,
     secrets: Secrets,
     reads: HashMap<String, (u64, &'static str)>,
+    demo_reads: HashSet<String>,
     first: Option<f64>,
 }
 
@@ -109,9 +106,7 @@ impl Local {
                 self.requests.insert(util::fxhash(&l[s..s + e]));
             }
         }
-        let tr = fi.tool_result.find(l).is_some();
-        let tu = !tr && fi.file_path.find(l).is_some() && fi.tool_use.find(l).is_some();
-        if !tr && !tu {
+        if fi.tool_result.find(l).is_none() {
             return;
         }
         if fi.blob.find(&l[..l.len().min(64)]).is_some() {
@@ -119,51 +114,64 @@ impl Local {
         }
         let Some(msg) = json::get(l, 0, b"message") else { return };
         let Some(content) = json::get(&l[..msg.1], msg.0, b"content") else { return };
+        let mut ids: Vec<u64> = Vec::new();
         json::items(&l[..content.1], content.0, |s, e| {
             let mut ty: Option<&[u8]> = None;
             let mut body = None;
-            let mut name: Option<&[u8]> = None;
-            let mut input = None;
+            let mut id = None;
             json::fields(&l[..e], s, |k, vs, ve| {
                 match k {
                     b"type" => ty = json::raw_str_at(l, (vs, ve)),
                     b"content" => body = Some((vs, ve)),
-                    b"name" => name = json::raw_str_at(l, (vs, ve)),
-                    b"input" => input = Some((vs, ve)),
+                    b"tool_use_id" => id = json::raw_str_at(l, (vs, ve)),
                     _ => {}
                 }
                 true
             });
-            match ty {
-                Some(b"tool_result") => {
-                    let Some(body) = body else { return };
-                    if !seen.insert(util::fxhash(&l[body.0..body.1])) {
-                        return;
-                    }
-                    let mut texts = Vec::new();
-                    json::texts(l, body, &mut texts);
-                    self.tool_results += 1;
-                    for t in texts {
-                        self.tool_bytes += t.len() as u64;
-                        self.secrets.scan(&t, idx);
-                    }
-                }
-                Some(b"tool_use") => {
-                    if name != Some(&b"Read"[..]) {
-                        return;
-                    }
-                    let Some(input) = input else { return };
-                    if !seen.insert(util::fxhash(&l[s..e]) ^ 0x5bd1_e995) {
-                        return;
-                    }
-                    let Some(p) = json::get(&l[..input.1], input.0, b"file_path").and_then(|sp| json::str_at(l, sp)) else { return };
-                    if let Some(kind) = util::sensitive_name(&p) {
-                        self.reads.entry(p).or_insert((0, kind)).0 += 1;
-                    }
-                }
-                _ => {}
+            if ty != Some(&b"tool_result"[..]) {
+                return;
+            }
+            if let Some(id) = id {
+                ids.push(util::fxhash(id) ^ 0x5bd1_e995);
+            }
+            let Some(body) = body else { return };
+            if !seen.insert(util::fxhash(&l[body.0..body.1])) {
+                return;
+            }
+            let mut texts = Vec::new();
+            json::texts(l, body, &mut texts);
+            self.tool_results += 1;
+            for t in texts {
+                self.tool_bytes += t.len() as u64;
+                self.secrets.scan(&t, idx);
             }
         });
+        if ids.len() == 1 && seen.insert(ids[0]) {
+            self.file_read(l);
+        }
+    }
+
+    fn file_read(&mut self, l: &[u8]) {
+        let Some(res) = json::get(l, 0, b"toolUseResult") else { return };
+        let Some(file) = json::get(&l[..res.1], res.0, b"file") else { return };
+        let lim = &l[..file.1];
+        let Some(p) = json::get(lim, file.0, b"filePath").and_then(|sp| json::str_at(l, sp)) else { return };
+        let Some(kind) = util::sensitive_name(&p) else { return };
+        let Some(text) = json::get(lim, file.0, b"content").and_then(|c| json::str_at(l, c)) else { return };
+        if text.trim().is_empty() {
+            return;
+        }
+        let found = wiretell_detect::scan_secrets(&text);
+        let demo = !found.is_empty()
+            && found.iter().all(|f| match (f.start, f.end) {
+                (Some(a), Some(b)) => text.get(a..b).is_some_and(util::demo_key),
+                _ => false,
+            });
+        if demo {
+            self.demo_reads.insert(p);
+            return;
+        }
+        self.reads.entry(p).or_insert((0, kind)).0 += 1;
     }
 }
 
@@ -224,12 +232,14 @@ fn conversations(ctx: &Ctx) -> Vec<Item> {
     let mut tool_bytes = 0u64;
     let mut secrets = Secrets::default();
     let mut reads: HashMap<String, (u64, &'static str)> = HashMap::new();
+    let mut demo_reads: HashSet<String> = HashSet::new();
     let mut first: Option<f64> = None;
     for l in locals {
         requests.extend(l.requests);
         tool_results += l.tool_results;
         tool_bytes += l.tool_bytes;
         secrets.merge(l.secrets, &|i| i);
+        demo_reads.extend(l.demo_reads);
         for (p, (n, k)) in l.reads {
             reads.entry(p).or_insert((0, k)).0 += n;
         }
@@ -261,21 +271,19 @@ fn conversations(ctx: &Ctx) -> Vec<Item> {
             .to("Anthropic (api.anthropic.com)")
             .from(ctx.tilde(&root)),
     ];
-    if secrets.unique() > 0 {
-        let srcs: Vec<PathBuf> = secrets.sources().into_iter().filter_map(|i| files.get(i).map(|f| f.path.clone())).collect();
-        out.push(
-            Item::new(APP, "secret", format!("{} went to Anthropic inside what Claude Code read", plural(secrets.unique(), "string that looks like a key", "strings that look like keys")))
-                .found(secrets.max_severity().max(2))
-                .count(secrets.unique())
-                .detail(secrets.with_own(format!("{}; in {} across {}", secrets.labels(), plural(secrets.texts_with, "tool result", "tool results"), plural(srcs.len() as u64, "transcript", "transcripts"))))
-                .to("Anthropic (api.anthropic.com)")
-                .from(util::evidence(ctx, &srcs, 3)),
-        );
-    } else {
-        out.push(Item::new(APP, "secret", "Key-like strings in what it read").detail(secrets.with_own(format!("none in {}", plural(tool_results, "tool result", "tool results")))));
-    }
+    let srcs: Vec<PathBuf> = secrets.sources().into_iter().filter_map(|i| files.get(i).map(|f| f.path.clone())).collect();
+    let ev = if srcs.is_empty() { ctx.tilde(&root) } else { util::evidence(ctx, &srcs, 3) };
+    out.extend(secrets.rows(
+        APP,
+        "Anthropic",
+        "Anthropic (api.anthropic.com)",
+        format!("in {} across {}", plural(secrets.texts_with, "tool result", "tool results"), plural(srcs.len() as u64, "transcript", "transcripts")),
+        format!("none in {}", plural(tool_results, "tool result", "tool results")),
+        ev,
+    ));
+    let demo_note = if demo_reads.is_empty() { String::new() } else { format!("; left out {} of wiretell's demo .env files", num(demo_reads.len() as u64)) };
     if reads.is_empty() {
-        out.push(Item::new(APP, "file", ".env, key and credential files read").detail("none"));
+        out.push(Item::new(APP, "file", ".env, key and credential files read").detail(format!("none came back in a tool result{demo_note}")));
     } else {
         let mut kinds: HashMap<&str, u64> = HashMap::new();
         for (_, k) in reads.values() {
@@ -286,10 +294,11 @@ fn conversations(ctx: &Ctx) -> Vec<Item> {
         let total_reads: u64 = reads.values().map(|v| v.0).sum();
         let list = kv.iter().map(|(k, n)| if *n > 1 { format!("{k} ×{n}") } else { k.to_string() }).collect::<Vec<_>>().join(", ");
         out.push(
-            Item::new(APP, "file", format!("Read {} and sent the contents to Anthropic", plural(reads.len() as u64, "secret-looking file", "secret-looking files")))
+            Item::new(APP, "file", format!("{} went to Anthropic inside what you asked for", plural(reads.len() as u64, "secret-looking file", "secret-looking files")))
+                .asked()
                 .found(2)
                 .count(reads.len() as u64)
-                .detail(format!("{list}; {}", plural(total_reads, "read", "reads")))
+                .detail(format!("{list}; {} whose contents came back to the model{demo_note}", plural(total_reads, "read", "reads")))
                 .to("Anthropic (api.anthropic.com)")
                 .from(ctx.tilde(&root)),
         );
@@ -328,52 +337,49 @@ fn telemetry(ctx: &Ctx) -> Item {
         }
     }
     if events == 0 {
-        return Item::new(APP, "telemetry", "Usage events waiting on disk").detail("none").from(ctx.tilde(&dir));
+        return Item::new(APP, "telemetry", "Usage events in failed-send files").detail("none").from(ctx.tilde(&dir));
     }
     let mut top: Vec<(String, u64)> = names.into_iter().collect();
     top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let top_s = top.iter().take(3).map(|(n, c)| format!("{n} {}", num(*c))).collect::<Vec<_>>().join(", ");
-    Item::new(APP, "telemetry", format!("{} for Anthropic kept on disk after a failed send (retried later)", plural(events, "usage event", "usage events")))
+    Item::new(APP, "telemetry", format!("{} for Anthropic in failed-send files on disk", plural(events, "usage event", "usage events")))
         .found(1)
+        .amber()
+        .can("usage events from failed sends kept on disk")
         .count(events)
         .seen(first, last)
-        .detail(format!("{} carry your account id, {} a device id, plus terminal and package managers; most: {top_s}", num(with_account), num(with_device)))
+        .detail(format!(
+            "{} carry your account id, {} a device id, plus terminal and package managers; most: {top_s}; the files are named 1p_failed_events, so nothing here shows they left the Mac",
+            num(with_account),
+            num(with_device)
+        ))
         .to("Anthropic (api.anthropic.com/api/event_logging)")
         .from(util::evidence(ctx, &[dir], 1))
 }
 
-fn env_flag(v: Option<&serde_json::Value>) -> bool {
-    match v {
-        Some(serde_json::Value::String(s)) => !s.is_empty() && s != "0" && !s.eq_ignore_ascii_case("false"),
-        Some(serde_json::Value::Bool(b)) => *b,
-        Some(serde_json::Value::Number(n)) => n.as_i64() != Some(0),
-        _ => false,
-    }
-}
+const OFF_VARS: &[&str] = &["DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
+const MANAGED: &str = "/Library/Application Support/ClaudeCode/managed-settings.json";
 
 fn setting(ctx: &Ctx) -> Item {
-    let keys = ["DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
-    let mut off_by: Option<(String, PathBuf)> = None;
-    let mut checked = Vec::new();
-    for rel in [".claude/settings.json", ".claude/settings.local.json"] {
-        let p = ctx.p(rel);
-        let Ok(text) = std::fs::read_to_string(&p) else { continue };
-        checked.push(p.clone());
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
-        for k in keys {
-            if env_flag(v.get("env").and_then(|e| e.get(k))) && off_by.is_none() {
-                off_by = Some((k.to_string(), p.clone()));
-            }
+    let (mut places, mut checked) = util::env_switch(ctx, OFF_VARS);
+    for p in [ctx.p(".claude/settings.json"), ctx.p(".claude/settings.local.json"), ctx.sys(MANAGED)] {
+        if p.is_file() {
+            checked.push(p.clone());
+        }
+        if let Some(w) = util::json_env_switch(ctx, &p, OFF_VARS) {
+            places.push(w);
         }
     }
-    match off_by {
-        Some((k, p)) => Item::new(APP, "setting", "Analytics").detail(format!("off ({k} in {})", ctx.tilde(&p))).from(ctx.tilde(&p)),
-        None => Item::new(APP, "setting", "Analytics: on (default)")
-            .found(1)
-            .can("analytics on by default")
-            .behind("telemetry")
-            .detail("usage events go to Anthropic; DISABLE_TELEMETRY=1 in the env block of ~/.claude/settings.json turns them off")
-            .to("Anthropic (api.anthropic.com/api/event_logging)")
-            .from(util::evidence(ctx, &checked, 2)),
+    if !places.is_empty() {
+        return Item::new(APP, "setting", "Analytics").detail(format!("off: {}", places.join("; "))).from(util::evidence(ctx, &checked, 3));
     }
+    Item::new(APP, "setting", "Analytics: on (default)")
+        .found(1)
+        .can("analytics on by default")
+        .behind("telemetry")
+        .detail(format!(
+            "usage events go to Anthropic; no DISABLE_TELEMETRY in the current environment, shell startup files, ~/.claude/settings.json or {MANAGED}; DISABLE_TELEMETRY=1 turns them off"
+        ))
+        .to("Anthropic (api.anthropic.com/api/event_logging)")
+        .from(util::evidence(ctx, &checked, 3))
 }

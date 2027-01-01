@@ -532,7 +532,8 @@ fn chrome_ai_mode_check_is_named() {
     let d = run("GET", "www.google.com", "/async/folae?async=_fmt:pb&udm=50&client_locale=en-GB&client_country=zz", &[], None, b"");
     assert_eq!(d.kind, "other");
     assert_eq!(d.vendor, "google");
-    assert_eq!(summary(&d), "Chrome AI Mode check · locale en-GB · country zz");
+    assert_eq!(summary(&d), "Chromium's own request: AI Mode check · locale en-GB · country zz");
+    assert_eq!(d.event.as_deref(), Some("Chromium's own request"));
 }
 
 fn ws(host: &str, body: &str) -> Decoded {

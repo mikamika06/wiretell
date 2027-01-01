@@ -12,6 +12,13 @@ cask "wiretell" do
   app "Wiretell.app"
   binary "#{appdir}/Wiretell.app/Contents/Resources/bin/wiretell"
 
+  uninstall quit:   "dev.wiretell.app",
+            script: {
+              executable:   "#{appdir}/Wiretell.app/Contents/Resources/bin/wiretell",
+              args:         ["undo"],
+              must_succeed: false,
+            }
+
   zap trash: "~/.wiretell"
 
   caveats <<~EOS

@@ -15,15 +15,36 @@ Run from the repo root. Output goes to `dist/` (gitignored). Builds are unsigned
 
 Use the version from `crates/tattle/Cargo.toml`.
 
+## Install paths on launch day
+
+From source (any macOS or Linux with current stable Rust (tested with 1.100) and a C compiler):
+
+```sh
+cargo install --locked --git https://github.com/mikamika06/wiretell wiretell
+```
+
+From a release tarball (`curl` does not set the quarantine attribute, so nothing has to be unblocked):
+
+```sh
+curl -LO https://github.com/mikamika06/wiretell/releases/download/v<version>/wiretell-<version>-macos-universal.tar.gz
+curl -LO https://github.com/mikamika06/wiretell/releases/download/v<version>/SHA256SUMS
+shasum -a 256 --ignore-missing -c SHA256SUMS
+tar -xzf wiretell-<version>-macos-universal.tar.gz ./wiretell
+```
+
+Both need the repository to be public. Homebrew files are in `homebrew/`, for when it is.
+
+## Building a release
+
+`packaging/release.sh [commit]` checks the commit out into a temporary git worktree, builds the macOS and Linux archives and the app from it with the current scripts, and writes them with `SHA256SUMS` and `COMMIT` into `dist/`. Uncommitted changes are never included. The version comes from `crates/tattle/Cargo.toml` at that commit.
+
 ## Release order
 
-1. `packaging/build-macos.sh <version>`
-2. `packaging/build-linux.sh <version>`
-3. `packaging/homebrew/update.sh <version>`
-4. `packaging/homebrew/test-local.sh <version>` and `packaging/test-linux.sh <version> docker claude`
-5. Upload `dist/*` to the GitHub release `v<version>` of `mikamika06/wiretell`; copy `homebrew/wiretell.rb` to `Formula/` and `homebrew/Casks/wiretell.rb` to `Casks/` of the tap repo.
-
-Homebrew cannot download the release URLs while the repository is private.
+1. Commit and tag `v<version>`.
+2. `packaging/release.sh v<version>`
+3. `packaging/test-linux.sh <version> docker claude` and `packaging/homebrew/test-local.sh <version>`
+4. Upload `dist/*` to the GitHub release `v<version>`.
+5. Once the repository is public: `packaging/homebrew/update.sh <version>`, then copy `homebrew/wiretell.rb` to `Formula/` and `homebrew/Casks/wiretell.rb` to `Casks/` of the tap repo.
 
 ## Requirements
 
@@ -58,7 +79,7 @@ brew developer off
 
 ## Cask
 
-`homebrew/Casks/wiretell.rb` installs `Wiretell.app` and links the CLI inside it (`Contents/Resources/bin/wiretell`) as `wiretell`. Install either the cask or the formula, not both: they provide the same command. The build is ad-hoc signed and not notarized, so the installed app is quarantined and needs `xattr -dr com.apple.quarantine <appdir>/Wiretell.app` before the app or the linked CLI will run. `test-local.sh` installs into a temporary `--appdir`, applies that command, runs the linked CLI and uninstalls.
+`homebrew/Casks/wiretell.rb` installs `Wiretell.app` and links the CLI inside it (`Contents/Resources/bin/wiretell`) as `wiretell`. Install either the cask or the formula, not both: they provide the same command. The build is ad-hoc signed and not notarized, so the installed app is quarantined and needs `xattr -dr com.apple.quarantine <appdir>/Wiretell.app` before the app or the linked CLI will run. `test-local.sh` installs into a temporary `--appdir`, applies that command, runs the linked CLI and uninstalls. Uninstalling runs `wiretell undo` before the app is removed; the test copy of the cask runs `wiretell where` instead, so that it never touches the real certificate or settings.
 
 ## Outdated Command Line Tools
 

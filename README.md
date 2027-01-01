@@ -36,7 +36,11 @@ gemini CLI 0.42.0
 
 The model request is what you asked for. It carries your prompt and the files the agent read, because that is how these tools work. wiretell shows it in grey. What the app sends on its own is red (●): analytics, telemetry, third-party hosts, device IDs. What an app can do or has access to, with nothing seen sent, is amber (◐): tools it offers the cloud on your Mac, a remote-control registration, Google scopes, an analytics setting that is on. Amber never turns the answer into a Yes. Loading its settings and checking for updates stays plain. Secrets are red wherever they appear.
 
-OWNER: 3-4 sentences in your own words, true facts only (what you use every day, what you wanted to see, what you saw in your first week: measured numbers or nothing).
+## Why I made this
+
+I use Claude Code for most of my work, and ChatGPT, Claude, Gemini and Codex all live on the same Mac. In the last week of December the Sift beacon thread and the ChatGPT Desktop one were both on the HN front page, and I realised I had no idea what any of these apps had sent from my machine. Most of the comments were guesses.
+
+So I went through my own Mac. Claude's cache still had Sift beacons with my account id in them. ChatGPT's analytics carried my email and my IP. Some things were less scary than the threads made them sound: Claude's device bridge asked for basic info about my Mac a few hundred times and never touched a file. I wanted to see all of this in one place, with the actual content and not just host names, so I built wiretell.
 
 ## Watch it live
 
